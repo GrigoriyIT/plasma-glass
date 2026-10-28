@@ -38,6 +38,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Deterministic start hook (used for on-device testing): launching with
+        // --ez auto_start true begins recording immediately, from the foreground.
+        if (intent?.getBooleanExtra("auto_start", false) == true && hasMic()) {
+            RecorderService.start(this)
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) { Home() }

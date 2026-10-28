@@ -20,6 +20,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+
+        // onnxruntime ships native libs for every ABI; the target device is arm64.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -55,6 +58,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
 
     testImplementation("junit:junit:4.13.2")
 }

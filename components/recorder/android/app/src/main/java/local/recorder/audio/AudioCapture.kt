@@ -1,6 +1,7 @@
 package local.recorder.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -11,15 +12,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Continuous microphone capture with speech-gated session recording.
  *
- * Loop: read 20 ms PCM16 frames → [Vad] → a small state machine that opens a session
- * when speech starts (prepending a pre-roll so the first word is not clipped) and
- * closes it after a stretch of silence (the hangover). A session is thus one
- * conversation, not raw continuous audio.
+ * Loop: read 512-sample PCM16 frames (32 ms @ 16 kHz) → [SileroVad] → a state machine
+ * that opens a session when speech starts (prepending a pre-roll so the first word is
+ * not clipped) and closes it after a stretch of silence (the hangover). A session is
+ * thus one conversation, not raw continuous audio.
  *
- * Stage 1 records any speech. The owner-presence gate (speaker verification) plugs
- * into [ownerPresent] in stage 2 without changing this logic.
+ * Stage 2 records any speech. The owner-presence gate (speaker verification) plugs into
+ * [ownerPresent] without changing this logic.
  */
 class AudioCapture(
+    context: Context,
     private val outputDir: File,
     private val listener: Listener,
 ) {
@@ -29,21 +31,22 @@ class AudioCapture(
     }
 
     private val sampleRate = 16_000
-    private val vad = Vad(sampleRate)
-    private val frameSamples = vad.frameSamples          // 320 samples @ 16 kHz = 20 ms
+    private val frameSamples = SileroVad.FRAME            // 512 samples = 32 ms
+    private val frameMs = frameSamples * 1000 / sampleRate
+    private val vad = SileroVad(context)
 
-    // Open a session only after this much continuous speech (debounces coughs/clicks).
-    private val speechStartFrames = 10                   // ~200 ms
+    // Open a session only after this much continuous speech (debounces clicks).
+    private val speechStartFrames = 6                     // ~192 ms
     // Close a session after this much continuous silence (the "stepped out" hangover).
-    private val silenceCloseMs = 12_000L                 // 12 s
-    private val silenceCloseFrames = (silenceCloseMs / 20).toInt()
+    private val silenceCloseMs = 12_000L
+    private val silenceCloseFrames = (silenceCloseMs / frameMs).toInt()
     // Pre-roll kept before a session opens, so the first word survives.
-    private val preRollFrames = (3_000 / 20)             // 3 s
+    private val preRollFrames = 3_000 / frameMs           // 3 s
 
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
 
-    /** Stage-2 hook: owner-presence gate. Stage 1 always allows. */
+    /** Stage-2 hook: owner-presence gate. Default allows (filled by speaker verification). */
     @Volatile var ownerPresent: () -> Boolean = { true }
 
     fun start() {
@@ -55,6 +58,7 @@ class AudioCapture(
         running.set(false)
         thread?.join(2_000)
         thread = null
+        vad.close()
     }
 
     @SuppressLint("MissingPermission") // RECORD_AUDIO is checked before the service starts
@@ -83,13 +87,30 @@ class AudioCapture(
         var speechRun = 0
         var silenceRun = 0
 
+        var dbgFrames = 0
+        var dbgMaxProb = 0f
+        var dbgRms = 0.0
+
         record.startRecording()
         try {
             while (running.get()) {
-                val n = record.read(frame, 0, frameSamples)
+                val n = readFully(record, frame)
                 if (n <= 0) continue
 
-                val speech = vad.isSpeech(frame, n) && ownerPresent()
+                val prob = vad.speechProb(frame, n)
+                val speech = prob >= 0.5f && ownerPresent()
+
+                if (DEBUG) {
+                    if (prob > dbgMaxProb) dbgMaxProb = prob
+                    var sq = 0.0
+                    for (i in 0 until n) sq += frame[i].toDouble() * frame[i]
+                    val rms = Math.sqrt(sq / n)
+                    if (rms > dbgRms) dbgRms = rms
+                    if (++dbgFrames >= 31) {   // ~1 s
+                        Log.d(TAG, "vad maxProb=%.2f rms=%.0f recording=%b".format(dbgMaxProb, dbgRms, writer != null))
+                        dbgFrames = 0; dbgMaxProb = 0f; dbgRms = 0.0
+                    }
+                }
 
                 if (writer == null) {
                     // Not recording: keep a rolling pre-roll, wait for speech to start.
@@ -120,6 +141,7 @@ class AudioCapture(
                             finishSession(writer, sessionFrames)
                             writer = null
                             speechRun = 0
+                            vad.reset()
                             listener.onStateChanged(false)
                         }
                     }
@@ -132,6 +154,17 @@ class AudioCapture(
         }
     }
 
+    /** AudioRecord may return short reads; fill a whole frame before handing it to the VAD. */
+    private fun readFully(record: AudioRecord, frame: ShortArray): Int {
+        var off = 0
+        while (off < frame.size && running.get()) {
+            val r = record.read(frame, off, frame.size - off)
+            if (r <= 0) break
+            off += r
+        }
+        return off
+    }
+
     private fun openSession(): AacSessionWriter {
         val name = "session-${System.currentTimeMillis()}.m4a"
         return AacSessionWriter(File(outputDir, name), sampleRate)
@@ -139,11 +172,12 @@ class AudioCapture(
 
     private fun finishSession(writer: AacSessionWriter, frames: Long) {
         writer.close()
-        val durationMs = frames * 20
+        val durationMs = frames * frameMs
         listener.onSessionFinished(File(writer.path), durationMs)
     }
 
     companion object {
         private const val TAG = "AudioCapture"
+        private const val DEBUG = false  // per-second VAD probability logging (tuning aid)
     }
 }

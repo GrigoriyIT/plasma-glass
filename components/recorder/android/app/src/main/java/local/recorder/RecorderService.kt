@@ -37,7 +37,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         startForegroundSelf()
         acquireWakeLock()
         if (capture == null) {
-            capture = AudioCapture(SessionStore.dir(this), this).also { it.start() }
+            capture = AudioCapture(this, SessionStore.dir(this), this).also { it.start() }
             Log.i(TAG, "capture started")
         }
         return START_STICKY
