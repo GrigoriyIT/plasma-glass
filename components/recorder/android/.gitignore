@@ -1,0 +1,10 @@
+# Build output and local config — never committed
+/build/
+/app/build/
+.gradle/
+.kotlin/
+local.properties
+keystore.properties
+*.apk
+captures/
+.idea/

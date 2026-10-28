@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- simple microphone glyph, centered in the adaptive 108x108 safe zone -->
+    <path
+        android:fillColor="#E8EAF6"
+        android:pathData="M54,36m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+    <path
+        android:fillColor="#E8EAF6"
+        android:pathData="M45,45 h18 v9 a9,9 0,0 1,-18 0 z" />
+    <path
+        android:fillColor="#9FA8DA"
+        android:pathData="M40,54 a14,14 0,0 0,28 0 h-5 a9,9 0,0 1,-18 0 z" />
+    <path
+        android:fillColor="#9FA8DA"
+        android:pathData="M51.5,68 h5 v8 h-5 z" />
+    <path
+        android:fillColor="#9FA8DA"
+        android:pathData="M44,76 h20 v4 h-20 z" />
+</vector>

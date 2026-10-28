@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose drives the real theming; this base just gives a splash/window background. -->
+    <style name="Theme.Protokol" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ic_launcher_background</item>
+    </style>
+    <color name="ic_launcher_background">#12131A</color>
+</resources>
