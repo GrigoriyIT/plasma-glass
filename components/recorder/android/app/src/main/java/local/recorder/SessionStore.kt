@@ -11,7 +11,7 @@ object SessionStore {
     data class Session(val file: File, val startedAt: Long, val sizeBytes: Long)
 
     fun list(context: Context): List<Session> =
-        dir(context).listFiles { f -> f.isFile && f.name.endsWith(".wav") }
+        dir(context).listFiles { f -> f.isFile && (f.name.endsWith(".m4a") || f.name.endsWith(".wav")) }
             ?.map { Session(it, it.lastModified(), it.length()) }
             ?.sortedByDescending { it.startedAt }
             ?: emptyList()

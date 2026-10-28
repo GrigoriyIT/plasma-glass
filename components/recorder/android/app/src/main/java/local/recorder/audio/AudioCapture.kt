@@ -78,7 +78,7 @@ class AudioCapture(
 
         val frame = ShortArray(frameSamples)
         val preRoll = ArrayDeque<ShortArray>(preRollFrames)
-        var writer: SessionWriter? = null
+        var writer: AacSessionWriter? = null
         var sessionFrames = 0L
         var speechRun = 0
         var silenceRun = 0
@@ -132,12 +132,12 @@ class AudioCapture(
         }
     }
 
-    private fun openSession(): SessionWriter {
-        val name = "session-${System.currentTimeMillis()}.wav"
-        return SessionWriter(File(outputDir, name), sampleRate)
+    private fun openSession(): AacSessionWriter {
+        val name = "session-${System.currentTimeMillis()}.m4a"
+        return AacSessionWriter(File(outputDir, name), sampleRate)
     }
 
-    private fun finishSession(writer: SessionWriter, frames: Long) {
+    private fun finishSession(writer: AacSessionWriter, frames: Long) {
         writer.close()
         val durationMs = frames * 20
         listener.onSessionFinished(File(writer.path), durationMs)
