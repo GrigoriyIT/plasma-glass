@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -85,10 +87,16 @@ class MainActivity : ComponentActivity() {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF0B0E16), Color(0xFF161B2B), Color(0xFF0B0E16)),
+                        listOf(Color(0xFF090B12), Color(0xFF121524), Color(0xFF0A0C14)),
                     ),
                 ),
         ) {
+            // soft accent glow near the top for a premium, lit-from-above feel
+            Box(
+                Modifier.fillMaxWidth().height(340.dp).background(
+                    Brush.verticalGradient(listOf(Color(0xFF6EA8FF).copy(alpha = 0.14f), Color.Transparent)),
+                ),
+            )
             if (settings) SettingsScreen(onBack = { settings = false })
             else MainScreen(onSettings = { settings = true })
         }
@@ -101,6 +109,8 @@ class MainActivity : ComponentActivity() {
         var enabled by remember { mutableStateOf(Prefs.enabled(this)) }
         var sessions by remember { mutableStateOf(SessionStore.list(this)) }
         var playing by remember { mutableStateOf<String?>(null) }
+        var selectMode by remember { mutableStateOf(false) }
+        var selected by remember { mutableStateOf(setOf<String>()) }
 
         val permLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -123,7 +133,8 @@ class MainActivity : ComponentActivity() {
         ) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Протокол", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Glass", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Accent)
+                    Text(" Protokol", fontSize = 30.sp, fontWeight = FontWeight.Light, color = Color.White)
                     Spacer(Modifier.weight(1f))
                     GlassIcon("⚙", onClick = onSettings)
                 }
@@ -149,19 +160,45 @@ class MainActivity : ComponentActivity() {
             }
 
             item {
-                Text(
-                    "Записи",
-                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, top = 4.dp)) {
+                    Text("Записи", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.9f))
+                    Spacer(Modifier.weight(1f))
+                    if (sessions.isNotEmpty()) {
+                        if (!selectMode) {
+                            AccentLink("Выбрать") { selectMode = true; selected = emptySet() }
+                        } else {
+                            AccentLink(if (selected.size == sessions.size) "Снять все" else "Все") {
+                                selected = if (selected.size == sessions.size) emptySet()
+                                else sessions.map { it.file.path }.toSet()
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            AccentLink("Готово") { selectMode = false; selected = emptySet() }
+                        }
+                    }
+                }
+            }
+
+            if (selectMode) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledButton("Отправить (${selected.size})", enabled = selected.isNotEmpty()) {
+                            shareMultiple(sessions.filter { it.file.path in selected }.map { it.file })
+                        }
+                        OutlineButton("Удалить (${selected.size})", enabled = selected.isNotEmpty()) {
+                            if (playing in selected) { stopPlayer(); playing = null }
+                            sessions.filter { it.file.path in selected }.forEach { it.file.delete() }
+                            selected = emptySet(); selectMode = false
+                            sessions = SessionStore.list(this@MainActivity)
+                        }
+                    }
+                }
             }
 
             if (sessions.isEmpty()) {
                 item {
                     GlassCard {
                         Text(
-                            "Пока нет записей. Включите запись — беседы с вашим участием появятся здесь.",
+                            "Пока нет записей. Беседы с вашим участием появятся здесь.",
                             color = Color.White.copy(alpha = 0.6f),
                         )
                     }
@@ -170,10 +207,15 @@ class MainActivity : ComponentActivity() {
                 items(sessions, key = { it.file.path }) { s ->
                     SessionRow(
                         session = s,
+                        selectMode = selectMode,
+                        selected = s.file.path in selected,
                         isPlaying = playing == s.file.path,
-                        onPlayToggle = {
+                        onPlay = {
                             if (playing == s.file.path) { stopPlayer(); playing = null }
                             else { startPlayer(s.file) { playing = null }; playing = s.file.path }
+                        },
+                        onToggleSelect = {
+                            selected = if (s.file.path in selected) selected - s.file.path else selected + s.file.path
                         },
                         onShare = { share(s.file) },
                         onDelete = {
@@ -363,41 +405,81 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SessionRow(
         session: Session,
+        selectMode: Boolean,
+        selected: Boolean,
         isPlaying: Boolean,
-        onPlayToggle: () -> Unit,
+        onPlay: () -> Unit,
+        onToggleSelect: () -> Unit,
         onShare: () -> Unit,
         onDelete: () -> Unit,
     ) {
         val fmt = remember { SimpleDateFormat("dd.MM.yyyy, HH:mm", Locale("ru")) }
         val secs = (session.sizeBytes * 8 / 24_000).toInt()   // ~24 kbps AAC
-        GlassCard(padding = 14) {
+        GlassCard(padding = 12, onClick = if (selectMode) onToggleSelect else null, highlight = selected) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // left control: selection check in select mode, play/stop otherwise
                 Box(
-                    Modifier.size(46.dp).background(Accent.copy(alpha = if (isPlaying) 0.9f else 0.18f), CircleShape),
+                    Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selectMode && selected) AccentGrad
+                            else if (!selectMode && isPlaying) AccentGrad
+                            else Brush.linearGradient(listOf(Color.White.copy(0.12f), Color.White.copy(0.05f))),
+                        )
+                        .then(if (selectMode) Modifier else Modifier.clickable { onPlay() }),
                     contentAlignment = Alignment.Center,
-                ) { Text(if (isPlaying) "⏹" else "▶", color = Color.White, fontSize = 18.sp) }
+                ) {
+                    Text(
+                        if (selectMode) (if (selected) "✓" else "")
+                        else if (isPlaying) "⏹" else "▶",
+                        color = Color.White, fontSize = 18.sp,
+                    )
+                }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(fmt.format(Date(session.startedAt)), color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(fmt.format(Date(session.startedAt)), color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         "%d:%02d · %d КБ".format(secs / 60, secs % 60, session.sizeBytes / 1024),
-                        color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.45f), fontSize = 13.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                TextButton(onClick = onShare) { Text("↗", fontSize = 20.sp, color = Accent) }
-                TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.45f)) }
+                if (!selectMode) {
+                    TextButton(onClick = onShare) { Text("↗", fontSize = 20.sp, color = Accent) }
+                    TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.4f)) }
+                }
             }
         }
     }
 
     @Composable
-    private fun GlassCard(padding: Int = 18, content: @Composable ColumnScope.() -> Unit) {
+    private fun AccentLink(text: String, onClick: () -> Unit) {
+        TextButton(onClick = onClick) { Text(text, color = Accent, fontWeight = FontWeight.Medium) }
+    }
+
+    @Composable
+    private fun GlassCard(
+        padding: Int = 18,
+        onClick: (() -> Unit)? = null,
+        highlight: Boolean = false,
+        content: @Composable ColumnScope.() -> Unit,
+    ) {
+        val shape = RoundedCornerShape(24.dp)
+        val fill = if (highlight)
+            Brush.verticalGradient(listOf(Accent.copy(0.22f), Accent.copy(0.08f)))
+        else Brush.verticalGradient(listOf(Color.White.copy(0.10f), Color.White.copy(0.035f)))
+        val borderBrush = if (highlight)
+            Brush.verticalGradient(listOf(Accent.copy(0.6f), Accent.copy(0.15f)))
+        else Brush.verticalGradient(listOf(Color.White.copy(0.28f), Color.White.copy(0.06f)))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp))
-                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(22.dp))
+                .clip(shape)
+                .background(fill, shape)
+                .border(BorderStroke(1.dp, borderBrush), shape)
+                .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
                 .padding(padding.dp),
             content = content,
         )
@@ -408,32 +490,40 @@ class MainActivity : ComponentActivity() {
         Box(
             Modifier
                 .size(44.dp)
-                .background(Color.White.copy(alpha = 0.08f), CircleShape)
-                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)), CircleShape)
-                .padding(2.dp),
+                .clip(CircleShape)
+                .background(Brush.verticalGradient(listOf(Color.White.copy(0.14f), Color.White.copy(0.05f))))
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)), CircleShape)
+                .clickable { onClick() },
             contentAlignment = Alignment.Center,
-        ) { TextButton(onClick = onClick) { Text(symbol, fontSize = 20.sp, color = Color.White) } }
+        ) { Text(symbol, fontSize = 19.sp, color = Color.White) }
     }
 
     @Composable
     private fun FilledButton(text: String, enabled: Boolean = true, fill: Boolean = false, onClick: () -> Unit) {
-        Button(
-            onClick = onClick, enabled = enabled,
-            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
-        ) { Text(text, fontWeight = FontWeight.SemiBold) }
+        val shape = RoundedCornerShape(14.dp)
+        Box(
+            modifier = Modifier
+                .then(if (fill) Modifier.fillMaxWidth() else Modifier)
+                .clip(shape)
+                .background(if (enabled) AccentGrad else Brush.linearGradient(listOf(Color.White.copy(0.12f), Color.White.copy(0.08f))))
+                .clickable(enabled = enabled) { onClick() }
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(text, color = Color.White.copy(alpha = if (enabled) 1f else 0.5f), fontWeight = FontWeight.SemiBold) }
     }
 
     @Composable
     private fun OutlineButton(text: String, enabled: Boolean = true, fill: Boolean = false, onClick: () -> Unit) {
-        OutlinedButton(
-            onClick = onClick, enabled = enabled,
-            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-        ) { Text(text, fontWeight = FontWeight.Medium) }
+        val shape = RoundedCornerShape(14.dp)
+        Box(
+            modifier = Modifier
+                .then(if (fill) Modifier.fillMaxWidth() else Modifier)
+                .clip(shape)
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.28f else 0.12f)), shape)
+                .clickable(enabled = enabled) { onClick() }
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(text, color = Color.White.copy(alpha = if (enabled) 0.95f else 0.4f), fontWeight = FontWeight.Medium) }
     }
 
     // ---------- actions ----------
@@ -462,6 +552,18 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(send, "Поделиться записью"))
+    }
+
+    private fun shareMultiple(files: List<File>) {
+        if (files.isEmpty()) return
+        if (files.size == 1) { share(files[0]); return }
+        val uris = ArrayList(files.map { FileProvider.getUriForFile(this, "local.recorder.fileprovider", it) })
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "audio/mp4"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, "Отправить записи"))
     }
 
     private fun openBatterySettings() {
@@ -505,7 +607,8 @@ class MainActivity : ComponentActivity() {
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     companion object {
-        private val Accent = Color(0xFF5E9BFF)
+        private val Accent = Color(0xFF6EA8FF)
         private val RecRed = Color(0xFFFF5A5F)
+        private val AccentGrad = Brush.horizontalGradient(listOf(Color(0xFF6EA8FF), Color(0xFF8E7BFF)))
     }
 }

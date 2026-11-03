@@ -100,7 +100,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         )
         val status = if (recording) "Идёт запись разговора" else "Слушаю (ожидание речи)"
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Протокол")
+            .setContentTitle("Glass Protokol")
             .setContentText("$status · за сутки: ${SessionStore.countLast24h(this)}")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open)

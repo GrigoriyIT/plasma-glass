@@ -258,8 +258,8 @@ class AudioCapture(
     private val nameFmt = java.text.SimpleDateFormat("dd.MM.yyyy_HH-mm-ss", java.util.Locale("ru"))
 
     private fun openSession(): AacSessionWriter {
-        // Russian date, 24-hour time; colons aren't allowed in filenames, so time uses dashes.
-        val name = "${nameFmt.format(java.util.Date())}.m4a"
+        // GL-prtkl_ prefix + Russian date, 24-hour time; colons aren't allowed in filenames.
+        val name = "GL-prtkl_${nameFmt.format(java.util.Date())}.m4a"
         return AacSessionWriter(File(outputDir, name), sampleRate)
     }
 
