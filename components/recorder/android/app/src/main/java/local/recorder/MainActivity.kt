@@ -3,31 +3,49 @@ package local.recorder
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.core.content.FileProvider
 import local.recorder.SessionStore.Session
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Single-activity UI in a frosted-glass style: a main screen with the record toggle and
+ * the session list (play / share / delete), and a settings screen for owner-voice
+ * enrollment and the HyperOS battery exemption.
+ */
 class MainActivity : ComponentActivity() {
+
+    private var player: MediaPlayer? = null
 
     private val permissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
@@ -38,133 +56,349 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Deterministic start hook (used for on-device testing): launching with
-        // --ez auto_start true begins recording immediately, from the foreground.
-        if (intent?.getBooleanExtra("auto_start", false) == true && hasMic()) {
-            RecorderService.start(this)
-        }
+        if (intent?.getBooleanExtra("auto_start", false) == true && hasMic()) RecorderService.start(this)
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
-            RecorderService.stop(this)
-            Enroller.enroll(this) { }
+            RecorderService.stop(this); Enroller.enroll(this) {}
         }
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) { Home() }
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color.Black)) {
+                GlassApp()
             }
         }
     }
 
+    override fun onDestroy() {
+        stopPlayer()
+        super.onDestroy()
+    }
+
+    // ---------- screens ----------
+
     @Composable
-    private fun Home() {
+    private fun GlassApp() {
+        var settings by remember { mutableStateOf(false) }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF0B0E16), Color(0xFF161B2B), Color(0xFF0B0E16)),
+                    ),
+                ),
+        ) {
+            if (settings) SettingsScreen(onBack = { settings = false })
+            else MainScreen(onSettings = { settings = true })
+        }
+    }
+
+    @Composable
+    private fun MainScreen(onSettings: () -> Unit) {
         var granted by remember { mutableStateOf(hasMic()) }
-        var running by remember { mutableStateOf(false) }
+        var running by remember { mutableStateOf(RecorderService.running) }
         var sessions by remember { mutableStateOf(SessionStore.list(this)) }
-        var sampleCount by remember { mutableIntStateOf(OwnerModel.count(this)) }
-        var enrollState by remember { mutableStateOf("") }
+        var playing by remember { mutableStateOf<String?>(null) }
 
         val permLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
-        ) { result -> granted = result[Manifest.permission.RECORD_AUDIO] == true }
+        ) { granted = it[Manifest.permission.RECORD_AUDIO] == true }
 
-        // Refresh the session list every time the screen comes back to the foreground.
-        LifecycleResumeEffect(Unit) {
+        androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+            running = RecorderService.running
             sessions = SessionStore.list(this@MainActivity)
             onPauseOrDispose { }
         }
 
-        Column(
-            modifier = Modifier.fillMaxSize().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 28.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("Протокол", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                "Фоновая запись разговоров сессиями. Включается на речь, " +
-                    "закрывается после паузы.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-
-            if (!granted) {
-                Button(onClick = { permLauncher.launch(permissions) }) {
-                    Text("Разрешить микрофон и уведомления")
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { RecorderService.start(this@MainActivity); running = true },
-                        enabled = !running,
-                    ) { Text("Старт") }
-                    OutlinedButton(
-                        onClick = { RecorderService.stop(this@MainActivity); running = false },
-                        enabled = running,
-                    ) { Text("Стоп") }
-                }
-                TextButton(onClick = { requestIgnoreBattery() }) {
-                    Text("Отключить ограничение батареи (HyperOS)")
-                }
-
-                HorizontalDivider()
-                Text(
-                    if (sampleCount > 0)
-                        "Голос владельца записан (образцов: $sampleCount) — пишутся только разговоры с ним."
-                    else "Голос владельца не записан — пишутся любые разговоры.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                // mic is single-owner: stop the recorder, capture the sample, then refresh state
-                val runEnroll: (Boolean) -> Unit = { replace ->
-                    RecorderService.stop(this@MainActivity); running = false
-                    enrollState = "Говорите 15 секунд…"
-                    Enroller.enroll(this@MainActivity, replace = replace) {
-                        runOnUiThread {
-                            enrollState = ""
-                            sampleCount = OwnerModel.count(this@MainActivity)
-                        }
-                    }
-                }
-                if (sampleCount == 0) {
-                    Button(enabled = enrollState.isEmpty(), onClick = { runEnroll(true) }) {
-                        Text("Записать образец голоса (15с)")
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = enrollState.isEmpty(), onClick = { runEnroll(false) }) {
-                            Text("Добавить образец (15с)")
-                        }
-                        OutlinedButton(enabled = enrollState.isEmpty(), onClick = { runEnroll(true) }) {
-                            Text("Записать заново")
-                        }
-                    }
-                    Text(
-                        "Совет: добавьте образец в тех условиях, где телефон лежит на встрече — " +
-                            "например, в кармане.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (enrollState.isNotEmpty()) {
-                    Text(enrollState, style = MaterialTheme.typography.bodyMedium)
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Протокол", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Spacer(Modifier.weight(1f))
+                    GlassIcon("⚙", onClick = onSettings)
                 }
             }
 
-            HorizontalDivider()
-            Text("Записанные сессии: ${sessions.size}", style = MaterialTheme.typography.titleMedium)
-            SessionList(sessions)
+            item {
+                if (!granted) {
+                    GlassCard {
+                        Text("Нужен доступ к микрофону", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(10.dp))
+                        FilledButton("Разрешить") { permLauncher.launch(permissions) }
+                    }
+                } else {
+                    RecordCard(running) { on ->
+                        if (on) { RecorderService.start(this@MainActivity); running = true }
+                        else { RecorderService.stop(this@MainActivity); running = false }
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    "Записи",
+                    fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                )
+            }
+
+            if (sessions.isEmpty()) {
+                item {
+                    GlassCard {
+                        Text(
+                            "Пока нет записей. Включите запись — беседы с вашим участием появятся здесь.",
+                            color = Color.White.copy(alpha = 0.6f),
+                        )
+                    }
+                }
+            } else {
+                items(sessions, key = { it.file.path }) { s ->
+                    SessionRow(
+                        session = s,
+                        isPlaying = playing == s.file.path,
+                        onPlayToggle = {
+                            if (playing == s.file.path) { stopPlayer(); playing = null }
+                            else { startPlayer(s.file) { playing = null }; playing = s.file.path }
+                        },
+                        onShare = { share(s.file) },
+                        onDelete = {
+                            if (playing == s.file.path) { stopPlayer(); playing = null }
+                            s.file.delete()
+                            sessions = SessionStore.list(this@MainActivity)
+                        },
+                    )
+                }
+            }
         }
     }
 
     @Composable
-    private fun SessionList(sessions: List<Session>) {
-        val fmt = remember { SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(sessions) { s ->
-                ListItem(
-                    headlineContent = { Text(fmt.format(Date(s.startedAt))) },
-                    supportingContent = {
+    private fun SettingsScreen(onBack: () -> Unit) {
+        var sampleCount by remember { mutableIntStateOf(OwnerModel.count(this)) }
+        var enrollState by remember { mutableStateOf("") }
+
+        val runEnroll: (Boolean) -> Unit = { replace ->
+            RecorderService.stop(this)
+            enrollState = "Говорите 15 секунд…"
+            Enroller.enroll(this, replace = replace) {
+                runOnUiThread {
+                    enrollState = ""
+                    sampleCount = OwnerModel.count(this)
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 28.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassIcon("‹", onClick = onBack)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Настройки", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+
+            item {
+                GlassCard {
+                    Text("Голос владельца", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (sampleCount > 0)
+                            "Записано образцов: $sampleCount. Пишутся только разговоры с вашим участием."
+                        else "Не записан. Сейчас пишутся любые разговоры. Запишите образец, чтобы приложение " +
+                            "фиксировало только беседы с вами.",
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    if (sampleCount == 0) {
+                        FilledButton("Записать образец (15с)", enabled = enrollState.isEmpty()) { runEnroll(true) }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilledButton("Добавить образец", enabled = enrollState.isEmpty()) { runEnroll(false) }
+                            OutlineButton("Записать заново", enabled = enrollState.isEmpty()) { runEnroll(true) }
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            "${s.file.name}  ·  ${s.sizeBytes / 1024} КБ",
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            "Совет: добавьте образец в условиях реальной встречи — например, с телефоном в кармане.",
+                            color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp,
                         )
-                    },
+                    }
+                    if (enrollState.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(enrollState, color = Accent, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            item {
+                GlassCard {
+                    Text("Работа в фоне (HyperOS)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Чтобы систему не выгружала запись, снимите ограничение батареи и включите автозапуск " +
+                            "для «Протокола».",
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    FilledButton("Открыть настройки батареи") { openBatterySettings() }
+                }
+            }
+        }
+    }
+
+    // ---------- pieces ----------
+
+    @Composable
+    private fun RecordCard(running: Boolean, onToggle: (Boolean) -> Unit) {
+        GlassCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(12.dp).background(
+                        if (running) RecRed else Color.White.copy(alpha = 0.35f), CircleShape,
+                    ),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (running) "Идёт запись" else "Запись выключена",
+                    color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Приложение само записывает беседы с вашим участием и делит их на отдельные записи.",
+                color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(16.dp))
+            if (running) OutlineButton("Остановить", fill = true) { onToggle(false) }
+            else FilledButton("Начать запись", fill = true) { onToggle(true) }
+        }
+    }
+
+    @Composable
+    private fun SessionRow(
+        session: Session,
+        isPlaying: Boolean,
+        onPlayToggle: () -> Unit,
+        onShare: () -> Unit,
+        onDelete: () -> Unit,
+    ) {
+        val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale("ru")) }
+        val secs = (session.sizeBytes * 8 / 24_000).toInt()   // ~24 kbps AAC
+        GlassCard(padding = 14) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(46.dp).background(Accent.copy(alpha = if (isPlaying) 0.9f else 0.18f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { Text(if (isPlaying) "⏹" else "▶", color = Color.White, fontSize = 18.sp) }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(fmt.format(Date(session.startedAt)), color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(
+                        "%d:%02d · %d КБ".format(secs / 60, secs % 60, session.sizeBytes / 1024),
+                        color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = onShare) { Text("↗", fontSize = 20.sp, color = Accent) }
+                TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.45f)) }
+            }
+        }
+    }
+
+    @Composable
+    private fun GlassCard(padding: Int = 18, content: @Composable ColumnScope.() -> Unit) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(22.dp))
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(22.dp))
+                .padding(padding.dp),
+            content = content,
+        )
+    }
+
+    @Composable
+    private fun GlassIcon(symbol: String, onClick: () -> Unit) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .background(Color.White.copy(alpha = 0.08f), CircleShape)
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)), CircleShape)
+                .padding(2.dp),
+            contentAlignment = Alignment.Center,
+        ) { TextButton(onClick = onClick) { Text(symbol, fontSize = 20.sp, color = Color.White) } }
+    }
+
+    @Composable
+    private fun FilledButton(text: String, enabled: Boolean = true, fill: Boolean = false, onClick: () -> Unit) {
+        Button(
+            onClick = onClick, enabled = enabled,
+            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color.White),
+        ) { Text(text, fontWeight = FontWeight.SemiBold) }
+    }
+
+    @Composable
+    private fun OutlineButton(text: String, enabled: Boolean = true, fill: Boolean = false, onClick: () -> Unit) {
+        OutlinedButton(
+            onClick = onClick, enabled = enabled,
+            modifier = if (fill) Modifier.fillMaxWidth() else Modifier,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+        ) { Text(text, fontWeight = FontWeight.Medium) }
+    }
+
+    // ---------- actions ----------
+
+    private fun startPlayer(file: File, onDone: () -> Unit) {
+        stopPlayer()
+        player = MediaPlayer().apply {
+            setDataSource(file.absolutePath)
+            setOnCompletionListener { onDone() }
+            prepare()
+            start()
+        }
+    }
+
+    private fun stopPlayer() {
+        player?.runCatching { stop() }
+        player?.release()
+        player = null
+    }
+
+    private fun share(file: File) {
+        val uri = FileProvider.getUriForFile(this, "local.recorder.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "audio/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(send, "Поделиться записью"))
+    }
+
+    private fun openBatterySettings() {
+        // Prefer the direct per-app exemption dialog; fall back to the app's details page.
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        }.recoverCatching {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+            )
+        }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         }
     }
 
@@ -172,15 +406,8 @@ class MainActivity : ComponentActivity() {
         this, Manifest.permission.RECORD_AUDIO,
     ) == PackageManager.PERMISSION_GRANTED
 
-    private fun requestIgnoreBattery() {
-        val pm = getSystemService(PowerManager::class.java)
-        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-            startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.parse("package:$packageName"),
-                ),
-            )
-        }
+    companion object {
+        private val Accent = Color(0xFF5E9BFF)
+        private val RecRed = Color(0xFFFF5A5F)
     }
 }

@@ -42,6 +42,7 @@ class RecorderService : Service(), AudioCapture.Listener {
             capture = AudioCapture(this, SessionStore.dir(this), owner, this).also { it.start() }
             Log.i(TAG, "capture started (owner enrolled=${owner.isEnrolled()})")
         }
+        running = true
         return START_STICKY
     }
 
@@ -52,6 +53,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         ownerModel = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+        running = false
         super.onDestroy()
     }
 
@@ -134,6 +136,10 @@ class RecorderService : Service(), AudioCapture.Listener {
         private const val CHANNEL_ID = "recording"
         private const val NOTIF_ID = 1
         const val ACTION_STOP = "local.recorder.STOP"
+
+        /** Whether the capture service is currently running (for the UI toggle state). */
+        @Volatile var running = false
+            private set
 
         fun start(context: Context) {
             val i = Intent(context, RecorderService::class.java)
