@@ -16,6 +16,20 @@ object SessionStore {
             ?.sortedByDescending { it.startedAt }
             ?: emptyList()
 
+    /** The transcript file for a session (…m4a.txt), whether or not it exists yet. */
+    fun transcriptFile(session: File): File = File(session.parentFile, session.name + ".txt")
+
+    fun hasTranscript(session: File): Boolean = transcriptFile(session).exists()
+
+    fun readTranscript(session: File): String? =
+        transcriptFile(session).takeIf { it.exists() }?.runCatching { readText() }?.getOrNull()
+
+    /** Sessions still awaiting a transcript (audio file present, no .txt yet). */
+    fun pendingTranscription(context: Context): List<File> =
+        dir(context).listFiles { f -> f.isFile && f.name.endsWith(".m4a") && !File(f.parentFile, f.name + ".txt").exists() }
+            ?.sortedBy { it.lastModified() }
+            ?: emptyList()
+
     /** How many sessions were recorded in the last 24 hours (for the notification). */
     fun countLast24h(context: Context): Int {
         val since = System.currentTimeMillis() - 24 * 60 * 60 * 1000L

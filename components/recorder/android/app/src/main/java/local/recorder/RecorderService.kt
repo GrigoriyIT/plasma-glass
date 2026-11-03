@@ -68,6 +68,7 @@ class RecorderService : Service(), AudioCapture.Listener {
     override fun onSessionFinished(file: File, durationMs: Long) {
         Log.i(TAG, "session saved: ${file.name} (${durationMs / 1000}s)")
         updateNotification()
+        Transcription.schedule(this)   // transcribe it later, while charging
     }
 
     // ---- foreground plumbing ----

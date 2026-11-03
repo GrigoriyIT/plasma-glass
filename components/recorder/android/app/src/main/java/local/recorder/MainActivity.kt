@@ -65,6 +65,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }
+        if (intent?.getBooleanExtra("transcribe_all", false) == true) {
+            Thread {
+                val t0 = System.currentTimeMillis()
+                val n = Transcription.runPending(this)
+                android.util.Log.i("TranscribeTest", "runPending done: $n in ${(System.currentTimeMillis() - t0) / 1000}s")
+            }.start()
+        }
         if (intent?.getBooleanExtra("transcribe", false) == true) {
             val name = intent.getStringExtra("file")
             Thread {
@@ -78,6 +85,7 @@ class MainActivity : ComponentActivity() {
                         val tr = Transcriber(model.absolutePath)
                         val r = tr.transcribe(f); tr.close(); r
                     }.getOrElse { "ERR: ${it.javaClass.simpleName}: ${it.message}" }
+                    runCatching { SessionStore.transcriptFile(f).writeText(text.trim()) }
                     android.util.Log.i("TranscribeTest", "done file=${f.name} took=${(System.currentTimeMillis() - t0) / 1000}s\n$text")
                 }
             }.start()
@@ -128,6 +136,8 @@ class MainActivity : ComponentActivity() {
         var playing by remember { mutableStateOf<String?>(null) }
         var selectMode by remember { mutableStateOf(false) }
         var selected by remember { mutableStateOf(setOf<String>()) }
+        var expanded by remember { mutableStateOf<String?>(null) }
+        var query by remember { mutableStateOf("") }
 
         val permLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -141,6 +151,15 @@ class MainActivity : ComponentActivity() {
             enabled = Prefs.enabled(this@MainActivity)
             sessions = SessionStore.list(this@MainActivity)
             onPauseOrDispose { }
+        }
+
+        val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy, HH:mm", Locale("ru")) }
+        val transcripts = remember(sessions) {
+            sessions.associate { it.file.path to SessionStore.readTranscript(it.file) }
+        }
+        val shown = if (query.isBlank()) sessions else sessions.filter { s ->
+            transcripts[s.file.path]?.contains(query, ignoreCase = true) == true ||
+                dateFmt.format(Date(s.startedAt)).contains(query)
         }
 
         LazyColumn(
@@ -211,6 +230,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            if (sessions.size > 3 && !selectMode) {
+                item {
+                    TextField(
+                        value = query, onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Поиск по тексту записей", color = Color.White.copy(0.4f)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.White.copy(0.08f),
+                            unfocusedContainerColor = Color.White.copy(0.08f),
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                            cursorColor = Accent,
+                        ),
+                    )
+                }
+            }
+
             if (sessions.isEmpty()) {
                 item {
                     GlassCard {
@@ -221,9 +260,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                items(sessions, key = { it.file.path }) { s ->
+                items(shown, key = { it.file.path }) { s ->
                     SessionRow(
                         session = s,
+                        transcript = transcripts[s.file.path],
+                        expanded = expanded == s.file.path,
                         selectMode = selectMode,
                         selected = s.file.path in selected,
                         isPlaying = playing == s.file.path,
@@ -234,10 +275,11 @@ class MainActivity : ComponentActivity() {
                         onToggleSelect = {
                             selected = if (s.file.path in selected) selected - s.file.path else selected + s.file.path
                         },
+                        onToggleExpand = { expanded = if (expanded == s.file.path) null else s.file.path },
                         onShare = { share(s.file) },
                         onDelete = {
                             if (playing == s.file.path) { stopPlayer(); playing = null }
-                            s.file.delete()
+                            s.file.delete(); SessionStore.transcriptFile(s.file).delete()
                             sessions = SessionStore.list(this@MainActivity)
                         },
                     )
@@ -253,6 +295,8 @@ class MainActivity : ComponentActivity() {
         var recEnabled by remember { mutableStateOf(Prefs.enabled(this)) }
         var batteryOk by remember { mutableStateOf(isIgnoringBattery()) }
         var autostartDone by remember { mutableStateOf(Prefs.autostartDone(this)) }
+        var modelReady by remember { mutableStateOf(Transcriber.modelReady(this)) }
+        var dlProgress by remember { mutableIntStateOf(if (ModelDownloader.downloading) ModelDownloader.progress else -1) }
 
         androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
             batteryOk = isIgnoringBattery()
@@ -308,6 +352,38 @@ class MainActivity : ComponentActivity() {
                                 else RecorderService.stop(this@MainActivity)
                             },
                         )
+                    }
+                }
+            }
+
+            item {
+                GlassCard {
+                    Text("Расшифровка в текст", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        when {
+                            modelReady -> "Модель загружена. Записи расшифровываются в текст в фоне, когда телефон на зарядке. Всё офлайн."
+                            dlProgress in 0..99 -> "Загрузка модели… $dlProgress%"
+                            else -> "Нужна офлайн-модель распознавания (~190 МБ, разовая загрузка). После неё записи сами превращаются в текст на зарядке."
+                        },
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                    )
+                    if (!modelReady) {
+                        Spacer(Modifier.height(14.dp))
+                        FilledButton(
+                            if (dlProgress in 0..99) "Загрузка… $dlProgress%" else "Скачать модель (190 МБ)",
+                            enabled = dlProgress !in 0..99, fill = true,
+                        ) {
+                            dlProgress = 0
+                            ModelDownloader.download(
+                                this@MainActivity,
+                                onProgress = { p -> runOnUiThread { dlProgress = p } },
+                                onDone = { ok -> runOnUiThread {
+                                    dlProgress = -1; modelReady = ok
+                                    if (ok) Transcription.schedule(this@MainActivity)
+                                } },
+                            )
+                        }
                     }
                 }
             }
@@ -420,11 +496,14 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SessionRow(
         session: Session,
+        transcript: String?,
+        expanded: Boolean,
         selectMode: Boolean,
         selected: Boolean,
         isPlaying: Boolean,
         onPlay: () -> Unit,
         onToggleSelect: () -> Unit,
+        onToggleExpand: () -> Unit,
         onShare: () -> Unit,
         onDelete: () -> Unit,
     ) {
@@ -432,7 +511,6 @@ class MainActivity : ComponentActivity() {
         val secs = (session.sizeBytes * 8 / 24_000).toInt()   // ~24 kbps AAC
         GlassCard(padding = 12, onClick = if (selectMode) onToggleSelect else null, highlight = selected) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // left control: selection check in select mode, play/stop otherwise
                 Box(
                     Modifier
                         .size(46.dp)
@@ -452,7 +530,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.weight(1f)
+                        .then(if (!selectMode && transcript != null) Modifier.clickable { onToggleExpand() } else Modifier),
+                ) {
                     Text(fmt.format(Date(session.startedAt)), color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -465,6 +546,16 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = onShare) { Text("↗", fontSize = 20.sp, color = Accent) }
                     TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.4f)) }
                 }
+            }
+            if (!selectMode && transcript != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    transcript,
+                    color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp, lineHeight = 19.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().clickable { onToggleExpand() },
+                )
             }
         }
     }
