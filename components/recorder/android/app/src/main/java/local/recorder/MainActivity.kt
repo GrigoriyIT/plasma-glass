@@ -193,9 +193,11 @@ class MainActivity : ComponentActivity() {
         var enrollState by remember { mutableStateOf("") }
         var recEnabled by remember { mutableStateOf(Prefs.enabled(this)) }
         var batteryOk by remember { mutableStateOf(isIgnoringBattery()) }
+        var autostartDone by remember { mutableStateOf(Prefs.autostartDone(this)) }
 
         androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
             batteryOk = isIgnoringBattery()
+            autostartDone = Prefs.autostartDone(this@MainActivity)
             recEnabled = Prefs.enabled(this@MainActivity)
             sampleCount = OwnerModel.count(this@MainActivity)
             onPauseOrDispose { }
@@ -296,6 +298,28 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(14.dp))
                         FilledButton("Открыть настройки батареи") {
                             openBatterySettings(); batteryOk = isIgnoringBattery()
+                        }
+                    }
+                }
+            }
+
+            if (!autostartDone) {
+                item {
+                    GlassCard {
+                        Text("Автозапуск (HyperOS)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Чтобы запись поднималась после перезагрузки и система не выгружала приложение, " +
+                                "включите автозапуск для «Протокола». Проверить это автоматически нельзя — " +
+                                "отметьте «Уже включил», когда сделаете.",
+                            color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilledButton("Открыть автозапуск") { openAutostartSettings() }
+                            OutlineButton("Уже включил") {
+                                Prefs.setAutostartDone(this@MainActivity, true); autostartDone = true
+                            }
                         }
                     }
                 }
@@ -455,6 +479,21 @@ class MainActivity : ComponentActivity() {
             )
         }.onFailure {
             runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+
+    /** Open MIUI/HyperOS autostart management; fall back to Security Center, then app details. */
+    private fun openAutostartSettings() {
+        val candidates = listOf(
+            Intent().setClassName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            ),
+            Intent().setClassName("com.miui.securitycenter", "com.miui.securityscan.MainActivity"),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+        )
+        for (i in candidates) {
+            if (runCatching { startActivity(i); true }.getOrDefault(false)) return
         }
     }
 
