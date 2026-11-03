@@ -29,7 +29,6 @@ class RecorderService : Service(), AudioCapture.Listener {
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var recording = false
-    @Volatile private var sessionCount = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -67,7 +66,6 @@ class RecorderService : Service(), AudioCapture.Listener {
     }
 
     override fun onSessionFinished(file: File, durationMs: Long) {
-        sessionCount++
         Log.i(TAG, "session saved: ${file.name} (${durationMs / 1000}s)")
         updateNotification()
     }
@@ -103,7 +101,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         val status = if (recording) "Идёт запись разговора" else "Слушаю (ожидание речи)"
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("Протокол")
-            .setContentText("$status · сессий: $sessionCount")
+            .setContentText("$status · за сутки: ${SessionStore.countLast24h(this)}")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open)
             .setOngoing(true)

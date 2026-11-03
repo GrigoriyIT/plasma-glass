@@ -15,4 +15,12 @@ object SessionStore {
             ?.map { Session(it, it.lastModified(), it.length()) }
             ?.sortedByDescending { it.startedAt }
             ?: emptyList()
+
+    /** How many sessions were recorded in the last 24 hours (for the notification). */
+    fun countLast24h(context: Context): Int {
+        val since = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        return dir(context).listFiles { f ->
+            f.isFile && (f.name.endsWith(".m4a") || f.name.endsWith(".wav")) && f.lastModified() >= since
+        }?.size ?: 0
+    }
 }

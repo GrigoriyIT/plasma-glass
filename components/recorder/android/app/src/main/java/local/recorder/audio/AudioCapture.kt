@@ -255,8 +255,11 @@ class AudioCapture(
         return out
     }
 
+    private val nameFmt = java.text.SimpleDateFormat("dd.MM.yyyy_HH-mm-ss", java.util.Locale("ru"))
+
     private fun openSession(): AacSessionWriter {
-        val name = "session-${System.currentTimeMillis()}.m4a"
+        // Russian date, 24-hour time; colons aren't allowed in filenames, so time uses dashes.
+        val name = "${nameFmt.format(java.util.Date())}.m4a"
         return AacSessionWriter(File(outputDir, name), sampleRate)
     }
 

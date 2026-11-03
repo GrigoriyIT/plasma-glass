@@ -344,7 +344,7 @@ class MainActivity : ComponentActivity() {
         onShare: () -> Unit,
         onDelete: () -> Unit,
     ) {
-        val fmt = remember { SimpleDateFormat("d MMM, HH:mm", Locale("ru")) }
+        val fmt = remember { SimpleDateFormat("dd.MM.yyyy, HH:mm", Locale("ru")) }
         val secs = (session.sizeBytes * 8 / 24_000).toInt()   // ~24 kbps AAC
         GlassCard(padding = 14) {
             Row(verticalAlignment = Alignment.CenterVertically) {
