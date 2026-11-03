@@ -7,6 +7,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,7 +57,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra("auto_start", false) == true && hasMic()) RecorderService.start(this)
+        // Recording is on by default and resumes automatically: starting it here (from the
+        // foreground) is what lets it run after a reboot, which the OS blocks from boot.
+        if (Prefs.enabled(this) && hasMic() && !RecorderService.running) RecorderService.start(this)
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }
@@ -95,15 +98,20 @@ class MainActivity : ComponentActivity() {
     private fun MainScreen(onSettings: () -> Unit) {
         var granted by remember { mutableStateOf(hasMic()) }
         var running by remember { mutableStateOf(RecorderService.running) }
+        var enabled by remember { mutableStateOf(Prefs.enabled(this)) }
         var sessions by remember { mutableStateOf(SessionStore.list(this)) }
         var playing by remember { mutableStateOf<String?>(null) }
 
         val permLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
-        ) { granted = it[Manifest.permission.RECORD_AUDIO] == true }
+        ) { result ->
+            granted = result[Manifest.permission.RECORD_AUDIO] == true
+            if (granted && enabled) { RecorderService.start(this); running = true }
+        }
 
         androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
             running = RecorderService.running
+            enabled = Prefs.enabled(this@MainActivity)
             sessions = SessionStore.list(this@MainActivity)
             onPauseOrDispose { }
         }
@@ -129,10 +137,14 @@ class MainActivity : ComponentActivity() {
                         FilledButton("Разрешить") { permLauncher.launch(permissions) }
                     }
                 } else {
-                    RecordCard(running) { on ->
-                        if (on) { RecorderService.start(this@MainActivity); running = true }
-                        else { RecorderService.stop(this@MainActivity); running = false }
-                    }
+                    StatusCard(
+                        enabled = enabled,
+                        running = running,
+                        onResume = {
+                            Prefs.setEnabled(this@MainActivity, true); enabled = true
+                            RecorderService.start(this@MainActivity); running = true
+                        },
+                    )
                 }
             }
 
@@ -179,6 +191,15 @@ class MainActivity : ComponentActivity() {
     private fun SettingsScreen(onBack: () -> Unit) {
         var sampleCount by remember { mutableIntStateOf(OwnerModel.count(this)) }
         var enrollState by remember { mutableStateOf("") }
+        var recEnabled by remember { mutableStateOf(Prefs.enabled(this)) }
+        var batteryOk by remember { mutableStateOf(isIgnoringBattery()) }
+
+        androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+            batteryOk = isIgnoringBattery()
+            recEnabled = Prefs.enabled(this@MainActivity)
+            sampleCount = OwnerModel.count(this@MainActivity)
+            onPauseOrDispose { }
+        }
 
         val runEnroll: (Boolean) -> Unit = { replace ->
             RecorderService.stop(this)
@@ -201,6 +222,32 @@ class MainActivity : ComponentActivity() {
                     GlassIcon("‹", onClick = onBack)
                     Spacer(Modifier.width(12.dp))
                     Text("Настройки", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+
+            item {
+                GlassCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Запись", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Работает постоянно в фоне и запускается сама. Выключайте, только когда " +
+                                    "нужно временно не записывать.",
+                                color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = recEnabled,
+                            onCheckedChange = { on ->
+                                recEnabled = on
+                                Prefs.setEnabled(this@MainActivity, on)
+                                if (on) RecorderService.start(this@MainActivity)
+                                else RecorderService.stop(this@MainActivity)
+                            },
+                        )
+                    }
                 }
             }
 
@@ -236,17 +283,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            item {
-                GlassCard {
-                    Text("Работа в фоне (HyperOS)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Чтобы систему не выгружала запись, снимите ограничение батареи и включите автозапуск " +
-                            "для «Протокола».",
-                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    FilledButton("Открыть настройки батареи") { openBatterySettings() }
+            if (!batteryOk) {
+                item {
+                    GlassCard {
+                        Text("Работа в фоне (HyperOS)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Чтобы система не выгружала запись, снимите ограничение батареи и включите " +
+                                "автозапуск для «Протокола».",
+                            color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        FilledButton("Открыть настройки батареи") {
+                            openBatterySettings(); batteryOk = isIgnoringBattery()
+                        }
+                    }
                 }
             }
         }
@@ -255,28 +306,33 @@ class MainActivity : ComponentActivity() {
     // ---------- pieces ----------
 
     @Composable
-    private fun RecordCard(running: Boolean, onToggle: (Boolean) -> Unit) {
+    private fun StatusCard(enabled: Boolean, running: Boolean, onResume: () -> Unit) {
+        val active = enabled && running
         GlassCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(12.dp).background(
-                        if (running) RecRed else Color.White.copy(alpha = 0.35f), CircleShape,
-                    ),
-                )
+                Box(Modifier.size(12.dp).background(if (active) RecRed else Color.White.copy(alpha = 0.35f), CircleShape))
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    if (running) "Идёт запись" else "Запись выключена",
+                    when {
+                        active -> "Запись активна"
+                        enabled -> "Запись возобновляется…"
+                        else -> "Запись приостановлена"
+                    },
                     color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                 )
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Приложение само записывает беседы с вашим участием и делит их на отдельные записи.",
+                if (enabled)
+                    "Приложение работает в фоне и само записывает беседы с вашим участием, " +
+                        "деля их на отдельные записи. Включать ничего не нужно."
+                else "Запись выключена в настройках. Пока ведётся пауза, беседы не фиксируются.",
                 color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp,
             )
-            Spacer(Modifier.height(16.dp))
-            if (running) OutlineButton("Остановить", fill = true) { onToggle(false) }
-            else FilledButton("Начать запись", fill = true) { onToggle(true) }
+            if (!enabled) {
+                Spacer(Modifier.height(16.dp))
+                FilledButton("Возобновить запись", fill = true) { onResume() }
+            }
         }
     }
 
@@ -405,6 +461,9 @@ class MainActivity : ComponentActivity() {
     private fun hasMic() = ContextCompat.checkSelfPermission(
         this, Manifest.permission.RECORD_AUDIO,
     ) == PackageManager.PERMISSION_GRANTED
+
+    private fun isIgnoringBattery(): Boolean =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     companion object {
         private val Accent = Color(0xFF5E9BFF)
