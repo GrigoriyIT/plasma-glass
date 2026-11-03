@@ -39,8 +39,22 @@ object Transcription {
         WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
     }
 
-    /** Transcribe every pending session now (shared by the worker and manual runs). */
+    /** Debug/manual: run a pass right now via the foreground worker (no charging needed). */
+    fun runNowForeground(context: Context, notesOnly: Boolean) {
+        val req = OneTimeWorkRequestBuilder<Worker>()
+            .setInputData(androidx.work.workDataOf("notes_only" to notesOnly))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    /** Transcribe, then (if the LLM model is present) summarize — both shared by the worker. */
     fun runPending(context: Context, shouldStop: () -> Boolean = { false }): Int {
+        var done = transcribePending(context, shouldStop)
+        done += summarizePending(context, shouldStop)
+        return done
+    }
+
+    private fun transcribePending(context: Context, shouldStop: () -> Boolean): Int {
         if (!Transcriber.modelReady(context)) return 0
         val pending = SessionStore.pendingTranscription(context)
         if (pending.isEmpty()) return 0
@@ -63,13 +77,44 @@ object Transcription {
         return done
     }
 
+    /** Notes pass only (debug / manual): skip transcription, just summarize what has a .txt. */
+    fun runNotes(context: Context, shouldStop: () -> Boolean = { false }): Int =
+        summarizePending(context, shouldStop)
+
+    /** Separate pass so whisper (190 MB) is freed before the LLM (~2 GB) loads. */
+    private fun summarizePending(context: Context, shouldStop: () -> Boolean): Int {
+        if (!Summarizer.modelReady(context)) return 0
+        val pending = SessionStore.pendingNotes(context)
+        if (pending.isEmpty()) return 0
+        var done = 0
+        val sum = Summarizer(Summarizer.modelFile(context).absolutePath)
+        try {
+            if (!sum.ready()) return 0
+            for (f in pending) {
+                if (shouldStop()) break
+                val transcript = SessionStore.readTranscript(f) ?: continue
+                val note = runCatching { sum.summarize(transcript) }.getOrElse {
+                    Log.w(TAG, "summarize failed for ${f.name}: ${it.message}"); null
+                } ?: continue
+                runCatching { SessionStore.noteFile(f).writeText(note) }
+                done++
+                Log.i(TAG, "note for ${f.name} (${note.length} chars)")
+            }
+        } finally {
+            sum.close()
+        }
+        return done
+    }
+
     class Worker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
         override suspend fun doWork(): Result = withContext(Dispatchers.Default) {
-            if (!Transcriber.modelReady(applicationContext)) return@withContext Result.success()
-            // Run as a foreground service so the OS doesn't kill a long batch (model is ~190 MB).
+            // Run as a foreground service so the OS doesn't kill a long batch (models are large).
             runCatching { setForeground(foregroundInfo()) }
-            runPending(applicationContext) { isStopped }
-            // If more showed up or we were stopped, another enqueue will pick them up.
+            if (inputData.getBoolean("notes_only", false)) {
+                runNotes(applicationContext) { isStopped }
+            } else {
+                if (Transcriber.modelReady(applicationContext)) runPending(applicationContext) { isStopped }
+            }
             Result.success()
         }
 

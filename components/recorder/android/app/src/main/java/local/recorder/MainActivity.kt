@@ -66,6 +66,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }
+        if (intent?.getBooleanExtra("notes", false) == true) {
+            Transcription.runNowForeground(this, notesOnly = true)
+        }
         if (intent?.getBooleanExtra("transcribe_all", false) == true) {
             Thread {
                 val t0 = System.currentTimeMillis()
@@ -158,11 +161,15 @@ class MainActivity : ComponentActivity() {
         val transcripts = remember(sessions) {
             sessions.associate { it.file.path to SessionStore.readTranscript(it.file) }
         }
+        val notes = remember(sessions) {
+            sessions.associate { it.file.path to SessionStore.readNote(it.file) }
+        }
         var protectedPaths by remember(sessions) {
             mutableStateOf(sessions.filter { SessionStore.isProtected(it.file) }.map { it.file.path }.toSet())
         }
         val shown = if (query.isBlank()) sessions else sessions.filter { s ->
             transcripts[s.file.path]?.contains(query, ignoreCase = true) == true ||
+                notes[s.file.path]?.contains(query, ignoreCase = true) == true ||
                 dateFmt.format(Date(s.startedAt)).contains(query)
         }
 
@@ -268,6 +275,7 @@ class MainActivity : ComponentActivity() {
                     SessionRow(
                         session = s,
                         transcript = transcripts[s.file.path],
+                        note = notes[s.file.path],
                         expanded = expanded == s.file.path,
                         selectMode = selectMode,
                         selected = s.file.path in selected,
@@ -307,6 +315,8 @@ class MainActivity : ComponentActivity() {
         var autostartDone by remember { mutableStateOf(Prefs.autostartDone(this)) }
         var modelReady by remember { mutableStateOf(Transcriber.modelReady(this)) }
         var dlProgress by remember { mutableIntStateOf(if (ModelDownloader.downloading) ModelDownloader.progress else -1) }
+        var noteModelReady by remember { mutableStateOf(Summarizer.modelReady(this)) }
+        var noteDl by remember { mutableIntStateOf(-1) }
         var retention by remember { mutableIntStateOf(Prefs.retentionDays(this)) }
 
         androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
@@ -386,11 +396,43 @@ class MainActivity : ComponentActivity() {
                             enabled = dlProgress !in 0..99, fill = true,
                         ) {
                             dlProgress = 0
-                            ModelDownloader.download(
+                            ModelDownloader.downloadWhisper(
                                 this@MainActivity,
                                 onProgress = { p -> runOnUiThread { dlProgress = p } },
                                 onDone = { ok -> runOnUiThread {
                                     dlProgress = -1; modelReady = ok
+                                    if (ok) Transcription.schedule(this@MainActivity)
+                                } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                GlassCard {
+                    Text("Заметки (выжимка ИИ)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        when {
+                            noteModelReady -> "Модель загружена. По расшифровкам делается краткая выжимка (тема, договорённости, задачи, цифры) — в фоне на зарядке, всё офлайн."
+                            noteDl in 0..99 -> "Загрузка модели… $noteDl%"
+                            else -> "Для кратких заметок нужна офлайн-модель (~2 ГБ, разовая загрузка). Требует загруженную модель расшифровки."
+                        },
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                    )
+                    if (!noteModelReady) {
+                        Spacer(Modifier.height(14.dp))
+                        FilledButton(
+                            if (noteDl in 0..99) "Загрузка… $noteDl%" else "Скачать модель (2 ГБ)",
+                            enabled = noteDl !in 0..99 && dlProgress !in 0..99, fill = true,
+                        ) {
+                            noteDl = 0
+                            ModelDownloader.downloadLlm(
+                                this@MainActivity,
+                                onProgress = { p -> runOnUiThread { noteDl = p } },
+                                onDone = { ok -> runOnUiThread {
+                                    noteDl = -1; noteModelReady = ok
                                     if (ok) Transcription.schedule(this@MainActivity)
                                 } },
                             )
@@ -533,6 +575,7 @@ class MainActivity : ComponentActivity() {
     private fun SessionRow(
         session: Session,
         transcript: String?,
+        note: String?,
         expanded: Boolean,
         selectMode: Boolean,
         selected: Boolean,
@@ -570,7 +613,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.width(14.dp))
                 Column(
                     Modifier.weight(1f)
-                        .then(if (!selectMode && transcript != null) Modifier.clickable { onToggleExpand() } else Modifier),
+                        .then(if (!selectMode && (note != null || transcript != null)) Modifier.clickable { onToggleExpand() } else Modifier),
                 ) {
                     Text(fmt.format(Date(session.startedAt)), color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
                     Spacer(Modifier.height(2.dp))
@@ -589,15 +632,30 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.4f)) }
                 }
             }
-            if (!selectMode && transcript != null) {
+            if (!selectMode && (note != null || transcript != null)) {
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    transcript,
-                    color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp, lineHeight = 19.sp,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth().clickable { onToggleExpand() },
-                )
+                Column(Modifier.fillMaxWidth().clickable { onToggleExpand() }) {
+                    if (note != null) {
+                        Text(
+                            note,
+                            color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp, lineHeight = 19.sp,
+                            maxLines = if (expanded) Int.MAX_VALUE else 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (expanded && transcript != null) {
+                        if (note != null) Spacer(Modifier.height(10.dp))
+                        Text("Расшифровка", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(transcript, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, lineHeight = 18.sp)
+                    } else if (note == null && transcript != null) {
+                        Text(
+                            transcript,
+                            color = Color.White.copy(alpha = 0.72f), fontSize = 14.sp, lineHeight = 19.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
