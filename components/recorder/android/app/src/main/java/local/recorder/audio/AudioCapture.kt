@@ -43,8 +43,14 @@ class AudioCapture(
     // Close a session after this much continuous silence (the "stepped out" hangover).
     private val silenceCloseMs = 12_000L
     private val silenceCloseFrames = (silenceCloseMs / frameMs).toInt()
-    // Pre-roll kept before a session opens, so the first word survives.
-    private val preRollFrames = 3_000 / frameMs           // 3 s
+    // Rolling look-back buffer kept before a session opens.
+    private val bufferMaxFrames = 30_000 / frameMs        // 30 s cap
+    // A silence at least this long marks a conversation boundary: the look-back stops
+    // there, so a reply does not drag in audio from an earlier, separate conversation.
+    private val leadInGapFrames = 5_000 / frameMs         // 5 s
+    // Recent window used for the owner-voice check at open (the owner's own reply, not
+    // the whole look-back, which may contain the other speaker).
+    private val ownerWindowFrames = 3_000 / frameMs       // 3 s
 
     // After a speech burst that is not the owner, wait before re-running the costly
     // embedding check, so a room full of other voices does not spin it every 200 ms.
@@ -85,11 +91,16 @@ class AudioCapture(
         }
 
         val frame = ShortArray(frameSamples)
-        val preRoll = ArrayDeque<ShortArray>(preRollFrames)
+        // Rolling pre-session buffer: frames + a per-frame speech flag, capped at bufferMaxFrames.
+        val bufFrames = ArrayDeque<ShortArray>()
+        val bufSpeech = ArrayDeque<Boolean>()
         var writer: AacSessionWriter? = null
-        var sessionFrames = 0L
+        var writtenFrames = 0L
+        // Trailing silence held back while recording: flushed if speech resumes (so natural
+        // in-conversation pauses survive), discarded once it grows into the close hangover
+        // (so the final silence tail is trimmed off the file).
+        val pendingSilence = ArrayDeque<ShortArray>()
         var speechRun = 0
-        var silenceRun = 0
         var ownerCooldown = 0
 
         var dbgFrames = 0
@@ -119,23 +130,29 @@ class AudioCapture(
                 }
 
                 if (writer == null) {
-                    // Not recording: keep a rolling pre-roll, wait for speech to start.
-                    preRoll.addLast(frame.copyOf(n))
-                    while (preRoll.size > preRollFrames) preRoll.removeFirst()
+                    // Not recording: roll the look-back buffer, wait for the owner to speak.
+                    bufFrames.addLast(frame.copyOf(n)); bufSpeech.addLast(speech)
+                    while (bufFrames.size > bufferMaxFrames) { bufFrames.removeFirst(); bufSpeech.removeFirst() }
                     if (speech) {
                         speechRun++
                         if (speechRun >= speechStartFrames && ownerCooldown == 0) {
-                            // Owner gate: open only if the owner's voice is in the pre-roll.
-                            val sim = ownerModel.similarity(preRollToFloat(preRoll))
+                            // Owner gate on the recent window (the owner's reply), not the
+                            // whole look-back which may hold the other speaker's voice.
+                            val recent = lastFrames(bufFrames, ownerWindowFrames)
+                            val sim = ownerModel.similarity(framesToFloat(recent))
                             val ownerOk = sim.isNaN() || sim >= ownerModel.threshold
                             if (DEBUG) Log.d(TAG, "owner gate sim=%.2f ok=%b".format(sim, ownerOk))
                             if (ownerOk) {
                                 val w = openSession()
-                                preRoll.forEach { w.write(it, it.size) }
-                                sessionFrames = preRoll.size.toLong()
-                                preRoll.clear()
+                                // Lead-in: write back to the start of this conversation burst,
+                                // so a reply still captures what prompted it.
+                                val frames = bufFrames.toList()
+                                val start = leadInStart(bufSpeech)
+                                var i = start
+                                while (i < frames.size) { val f = frames[i]; w.write(f, f.size); i++ }
+                                writtenFrames = (frames.size - start).toLong()
+                                bufFrames.clear(); bufSpeech.clear()
                                 writer = w
-                                silenceRun = 0
                                 listener.onStateChanged(true)
                             } else {
                                 // speech, but not the owner — don't open; back off a bit
@@ -147,16 +164,18 @@ class AudioCapture(
                         speechRun = 0
                     }
                 } else {
-                    // Recording: keep writing; close after a long enough silence.
-                    writer.write(frame, n)
-                    sessionFrames++
+                    // Recording: hold trailing silence back; close when it reaches the hangover.
                     if (speech) {
-                        silenceRun = 0
+                        for (s in pendingSilence) { writer.write(s, s.size); writtenFrames++ }
+                        pendingSilence.clear()
+                        writer.write(frame, n); writtenFrames++
                     } else {
-                        silenceRun++
-                        if (silenceRun >= silenceCloseFrames) {
-                            finishSession(writer, sessionFrames)
+                        pendingSilence.addLast(frame.copyOf(n))
+                        if (pendingSilence.size >= silenceCloseFrames) {
+                            // trailing silence reached the hangover — close without writing it
+                            finishSession(writer, writtenFrames)
                             writer = null
+                            pendingSilence.clear()
                             speechRun = 0
                             vad.reset()
                             listener.onStateChanged(false)
@@ -165,10 +184,37 @@ class AudioCapture(
                 }
             }
         } finally {
-            writer?.let { finishSession(it, sessionFrames) }
+            writer?.let { finishSession(it, writtenFrames) }
             record.stop()
             record.release()
         }
+    }
+
+    /** The most recent [count] frames of the rolling buffer (fewer if the buffer is smaller). */
+    private fun lastFrames(buf: ArrayDeque<ShortArray>, count: Int): List<ShortArray> {
+        val m = buf.size
+        val from = if (m > count) m - count else 0
+        return buf.toList().subList(from, m)
+    }
+
+    /**
+     * Index to start the lead-in from: just after the most recent silence gap of at least
+     * [leadInGapFrames]. Everything newer belongs to the current conversation burst; if no
+     * such gap is in the buffer, start at 0 (use the whole look-back, up to its cap).
+     */
+    private fun leadInStart(speech: ArrayDeque<Boolean>): Int {
+        var silRun = 0
+        var i = speech.size - 1
+        while (i >= 0) {
+            if (!speech[i]) {
+                silRun++
+                if (silRun >= leadInGapFrames) return i + silRun
+            } else {
+                silRun = 0
+            }
+            i--
+        }
+        return 0
     }
 
     /** AudioRecord may return short reads; fill a whole frame before handing it to the VAD. */
@@ -182,13 +228,13 @@ class AudioCapture(
         return off
     }
 
-    /** Flatten the pre-roll frames into one normalized [-1,1] buffer for the owner check. */
-    private fun preRollToFloat(preRoll: ArrayDeque<ShortArray>): FloatArray {
+    /** Flatten frames into one normalized [-1,1] buffer for the owner check. */
+    private fun framesToFloat(frames: List<ShortArray>): FloatArray {
         var total = 0
-        for (f in preRoll) total += f.size
+        for (f in frames) total += f.size
         val out = FloatArray(total)
         var k = 0
-        for (f in preRoll) for (s in f) out[k++] = s / 32768f
+        for (f in frames) for (s in f) out[k++] = s / 32768f
         return out
     }
 
