@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         var granted by remember { mutableStateOf(hasMic()) }
         var running by remember { mutableStateOf(false) }
         var sessions by remember { mutableStateOf(SessionStore.list(this)) }
-        var enrolled by remember { mutableStateOf(OwnerModel.isEnrolled(this)) }
+        var sampleCount by remember { mutableIntStateOf(OwnerModel.count(this)) }
         var enrollState by remember { mutableStateOf("") }
 
         val permLauncher = rememberLauncherForActivityResult(
@@ -104,24 +104,41 @@ class MainActivity : ComponentActivity() {
 
                 HorizontalDivider()
                 Text(
-                    if (enrolled) "Голос владельца записан — пишутся только разговоры с ним."
+                    if (sampleCount > 0)
+                        "Голос владельца записан (образцов: $sampleCount) — пишутся только разговоры с ним."
                     else "Голос владельца не записан — пишутся любые разговоры.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Button(
-                    enabled = enrollState.isEmpty(),
-                    onClick = {
-                        // mic is single-owner: stop the recorder, then capture the sample
-                        RecorderService.stop(this@MainActivity); running = false
-                        enrollState = "Говорите 15 секунд…"
-                        Enroller.enroll(this@MainActivity) { ok ->
-                            runOnUiThread {
-                                enrollState = ""
-                                enrolled = OwnerModel.isEnrolled(this@MainActivity)
-                            }
+                // mic is single-owner: stop the recorder, capture the sample, then refresh state
+                val runEnroll: (Boolean) -> Unit = { replace ->
+                    RecorderService.stop(this@MainActivity); running = false
+                    enrollState = "Говорите 15 секунд…"
+                    Enroller.enroll(this@MainActivity, replace = replace) {
+                        runOnUiThread {
+                            enrollState = ""
+                            sampleCount = OwnerModel.count(this@MainActivity)
                         }
-                    },
-                ) { Text(if (enrolled) "Перезаписать образец голоса" else "Записать образец голоса (15с)") }
+                    }
+                }
+                if (sampleCount == 0) {
+                    Button(enabled = enrollState.isEmpty(), onClick = { runEnroll(true) }) {
+                        Text("Записать образец голоса (15с)")
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(enabled = enrollState.isEmpty(), onClick = { runEnroll(false) }) {
+                            Text("Добавить образец (15с)")
+                        }
+                        OutlinedButton(enabled = enrollState.isEmpty(), onClick = { runEnroll(true) }) {
+                            Text("Записать заново")
+                        }
+                    }
+                    Text(
+                        "Совет: добавьте образец в тех условиях, где телефон лежит на встрече — " +
+                            "например, в кармане.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (enrollState.isNotEmpty()) {
                     Text(enrollState, style = MaterialTheme.typography.bodyMedium)
                 }

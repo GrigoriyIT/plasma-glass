@@ -48,9 +48,11 @@ class AudioCapture(
     // A silence at least this long marks a conversation boundary: the look-back stops
     // there, so a reply does not drag in audio from an earlier, separate conversation.
     private val leadInGapFrames = 5_000 / frameMs         // 5 s
-    // Recent window used for the owner-voice check at open (the owner's own reply, not
-    // the whole look-back, which may contain the other speaker).
-    private val ownerWindowFrames = 3_000 / frameMs       // 3 s
+    // Owner check runs on the current speaker's utterance: the recent run of speech
+    // frames (short pauses skipped). Verify on at least minOwnerFrames, cap at the window.
+    private val minOwnerFrames = 1_500 / frameMs          // 1.5 s of speech to verify
+    private val ownerWindowFrames = 6_000 / frameMs       // 6 s cap
+    private val ownerGapTolFrames = 400 / frameMs         // a gap longer than this ends the utterance
 
     // After a speech burst that is not the owner, wait before re-running the costly
     // embedding check, so a room full of other voices does not spin it every 200 ms.
@@ -136,12 +138,14 @@ class AudioCapture(
                     if (speech) {
                         speechRun++
                         if (speechRun >= speechStartFrames && ownerCooldown == 0) {
-                            // Owner gate on the recent window (the owner's reply), not the
-                            // whole look-back which may hold the other speaker's voice.
-                            val recent = lastFrames(bufFrames, ownerWindowFrames)
+                            // Owner check uses the current speaker's utterance only — the
+                            // recent run of speech, not a wall-clock window that would bleed
+                            // into the preceding context or the other speaker's voice.
+                            val recent = recentSpeech(bufFrames, bufSpeech)
+                            if (recent.size >= minOwnerFrames) {
                             val sim = ownerModel.similarity(framesToFloat(recent))
                             val ownerOk = sim.isNaN() || sim >= ownerModel.threshold
-                            if (DEBUG) Log.d(TAG, "owner gate sim=%.2f ok=%b".format(sim, ownerOk))
+                            if (DEBUG) Log.d(TAG, "owner gate sim=%.2f ok=%b (window=%.1fs)".format(sim, ownerOk, recent.size * frameMs / 1000f))
                             if (ownerOk) {
                                 val w = openSession()
                                 // Lead-in: write back to the start of this conversation burst,
@@ -159,6 +163,7 @@ class AudioCapture(
                                 speechRun = 0
                                 ownerCooldown = ownerRecheckFrames
                             }
+                            }  // enough-speech check
                         }
                     } else {
                         speechRun = 0
@@ -190,11 +195,23 @@ class AudioCapture(
         }
     }
 
-    /** The most recent [count] frames of the rolling buffer (fewer if the buffer is smaller). */
-    private fun lastFrames(buf: ArrayDeque<ShortArray>, count: Int): List<ShortArray> {
-        val m = buf.size
-        val from = if (m > count) m - count else 0
-        return buf.toList().subList(from, m)
+    /**
+     * The current speaker's recent utterance: speech frames walked back from newest,
+     * skipping pauses up to [ownerGapTolFrames], stopping at a real gap or [ownerWindowFrames]
+     * frames of speech. Pure speech (gap frames dropped) gives a clean embedding for the gate.
+     */
+    private fun recentSpeech(frames: ArrayDeque<ShortArray>, speech: ArrayDeque<Boolean>): List<ShortArray> {
+        val fr = frames.toList()
+        val sp = speech.toList()
+        val out = ArrayDeque<ShortArray>()
+        var gap = 0
+        var i = fr.size - 1
+        while (i >= 0 && out.size < ownerWindowFrames) {
+            if (sp[i]) { out.addFirst(fr[i]); gap = 0 }
+            else { gap++; if (gap > ownerGapTolFrames) break }
+            i--
+        }
+        return out.toList()
     }
 
     /**

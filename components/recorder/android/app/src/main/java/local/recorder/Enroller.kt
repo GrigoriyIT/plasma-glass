@@ -14,7 +14,7 @@ import android.media.MediaRecorder
 object Enroller {
 
     @SuppressLint("MissingPermission") // caller ensures RECORD_AUDIO is granted
-    fun enroll(context: Context, seconds: Int = 15, onResult: (Boolean) -> Unit) {
+    fun enroll(context: Context, seconds: Int = 15, replace: Boolean = false, onResult: (Boolean) -> Unit) {
         Thread {
             val sampleRate = 16_000
             val minBuf = AudioRecord.getMinBufferSize(
@@ -26,6 +26,7 @@ object Enroller {
                 maxOf(minBuf, sampleRate * 2),
             )
             val owner = OwnerModel(context)
+            if (replace) owner.clear()
             val ok = try {
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
                     false
