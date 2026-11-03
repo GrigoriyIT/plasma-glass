@@ -13,6 +13,7 @@ val keystore = rootProject.file("keystore.properties").takeIf { it.exists() }?.l
 android {
     namespace = "local.recorder"
     compileSdk { version = release(37) }
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "local.recorder"
@@ -23,6 +24,14 @@ android {
 
         // onnxruntime ships native libs for every ABI; the target device is arm64.
         ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {
@@ -59,6 +68,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
 }

@@ -65,6 +65,23 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }
+        if (intent?.getBooleanExtra("transcribe", false) == true) {
+            val name = intent.getStringExtra("file")
+            Thread {
+                val model = Transcriber.modelFile(this)
+                val f = if (name != null) File(SessionStore.dir(this), name)
+                else SessionStore.list(this).firstOrNull()?.file
+                android.util.Log.i("TranscribeTest", "start file=${f?.name} exists=${f?.exists()} model=${model.exists()}")
+                if (model.exists() && f != null && f.exists()) {
+                    val t0 = System.currentTimeMillis()
+                    val text = runCatching {
+                        val tr = Transcriber(model.absolutePath)
+                        val r = tr.transcribe(f); tr.close(); r
+                    }.getOrElse { "ERR: ${it.javaClass.simpleName}: ${it.message}" }
+                    android.util.Log.i("TranscribeTest", "done file=${f.name} took=${(System.currentTimeMillis() - t0) / 1000}s\n$text")
+                }
+            }.start()
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Color.Black)) {
                 GlassApp()
