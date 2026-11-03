@@ -43,6 +43,10 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra("auto_start", false) == true && hasMic()) {
             RecorderService.start(this)
         }
+        if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
+            RecorderService.stop(this)
+            Enroller.enroll(this) { }
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) { Home() }
@@ -55,6 +59,8 @@ class MainActivity : ComponentActivity() {
         var granted by remember { mutableStateOf(hasMic()) }
         var running by remember { mutableStateOf(false) }
         var sessions by remember { mutableStateOf(SessionStore.list(this)) }
+        var enrolled by remember { mutableStateOf(OwnerModel.isEnrolled(this)) }
+        var enrollState by remember { mutableStateOf("") }
 
         val permLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
@@ -94,6 +100,30 @@ class MainActivity : ComponentActivity() {
                 }
                 TextButton(onClick = { requestIgnoreBattery() }) {
                     Text("Отключить ограничение батареи (HyperOS)")
+                }
+
+                HorizontalDivider()
+                Text(
+                    if (enrolled) "Голос владельца записан — пишутся только разговоры с ним."
+                    else "Голос владельца не записан — пишутся любые разговоры.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Button(
+                    enabled = enrollState.isEmpty(),
+                    onClick = {
+                        // mic is single-owner: stop the recorder, then capture the sample
+                        RecorderService.stop(this@MainActivity); running = false
+                        enrollState = "Говорите 15 секунд…"
+                        Enroller.enroll(this@MainActivity) { ok ->
+                            runOnUiThread {
+                                enrollState = ""
+                                enrolled = OwnerModel.isEnrolled(this@MainActivity)
+                            }
+                        }
+                    },
+                ) { Text(if (enrolled) "Перезаписать образец голоса" else "Записать образец голоса (15с)") }
+                if (enrollState.isNotEmpty()) {
+                    Text(enrollState, style = MaterialTheme.typography.bodyMedium)
                 }
             }
 

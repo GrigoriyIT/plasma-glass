@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
+import local.recorder.OwnerModel
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -17,12 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * not clipped) and closes it after a stretch of silence (the hangover). A session is
  * thus one conversation, not raw continuous audio.
  *
- * Stage 2 records any speech. The owner-presence gate (speaker verification) plugs into
- * [ownerPresent] without changing this logic.
+ * The owner-presence gate runs once, on the pre-roll, when a session is about to open:
+ * the owner's voice enables the session, and then everyone in it is recorded. Speech
+ * without the owner does not open a session.
  */
 class AudioCapture(
     context: Context,
     private val outputDir: File,
+    private val ownerModel: OwnerModel,
     private val listener: Listener,
 ) {
     interface Listener {
@@ -43,11 +46,12 @@ class AudioCapture(
     // Pre-roll kept before a session opens, so the first word survives.
     private val preRollFrames = 3_000 / frameMs           // 3 s
 
+    // After a speech burst that is not the owner, wait before re-running the costly
+    // embedding check, so a room full of other voices does not spin it every 200 ms.
+    private val ownerRecheckFrames = 47                   // ~1.5 s
+
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
-
-    /** Stage-2 hook: owner-presence gate. Default allows (filled by speaker verification). */
-    @Volatile var ownerPresent: () -> Boolean = { true }
 
     fun start() {
         if (running.getAndSet(true)) return
@@ -86,6 +90,7 @@ class AudioCapture(
         var sessionFrames = 0L
         var speechRun = 0
         var silenceRun = 0
+        var ownerCooldown = 0
 
         var dbgFrames = 0
         var dbgMaxProb = 0f
@@ -98,7 +103,8 @@ class AudioCapture(
                 if (n <= 0) continue
 
                 val prob = vad.speechProb(frame, n)
-                val speech = prob >= 0.5f && ownerPresent()
+                val speech = prob >= 0.5f
+                if (ownerCooldown > 0) ownerCooldown--
 
                 if (DEBUG) {
                     if (prob > dbgMaxProb) dbgMaxProb = prob
@@ -118,13 +124,24 @@ class AudioCapture(
                     while (preRoll.size > preRollFrames) preRoll.removeFirst()
                     if (speech) {
                         speechRun++
-                        if (speechRun >= speechStartFrames) {
-                            writer = openSession()
-                            preRoll.forEach { writer!!.write(it, it.size) }
-                            sessionFrames = preRoll.size.toLong()
-                            preRoll.clear()
-                            silenceRun = 0
-                            listener.onStateChanged(true)
+                        if (speechRun >= speechStartFrames && ownerCooldown == 0) {
+                            // Owner gate: open only if the owner's voice is in the pre-roll.
+                            val sim = ownerModel.similarity(preRollToFloat(preRoll))
+                            val ownerOk = sim.isNaN() || sim >= ownerModel.threshold
+                            if (DEBUG) Log.d(TAG, "owner gate sim=%.2f ok=%b".format(sim, ownerOk))
+                            if (ownerOk) {
+                                val w = openSession()
+                                preRoll.forEach { w.write(it, it.size) }
+                                sessionFrames = preRoll.size.toLong()
+                                preRoll.clear()
+                                writer = w
+                                silenceRun = 0
+                                listener.onStateChanged(true)
+                            } else {
+                                // speech, but not the owner — don't open; back off a bit
+                                speechRun = 0
+                                ownerCooldown = ownerRecheckFrames
+                            }
                         }
                     } else {
                         speechRun = 0
@@ -163,6 +180,16 @@ class AudioCapture(
             off += r
         }
         return off
+    }
+
+    /** Flatten the pre-roll frames into one normalized [-1,1] buffer for the owner check. */
+    private fun preRollToFloat(preRoll: ArrayDeque<ShortArray>): FloatArray {
+        var total = 0
+        for (f in preRoll) total += f.size
+        val out = FloatArray(total)
+        var k = 0
+        for (f in preRoll) for (s in f) out[k++] = s / 32768f
+        return out
     }
 
     private fun openSession(): AacSessionWriter {

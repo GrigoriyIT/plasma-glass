@@ -25,6 +25,7 @@ import java.io.File
 class RecorderService : Service(), AudioCapture.Listener {
 
     private var capture: AudioCapture? = null
+    private var ownerModel: OwnerModel? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var recording = false
@@ -37,8 +38,9 @@ class RecorderService : Service(), AudioCapture.Listener {
         startForegroundSelf()
         acquireWakeLock()
         if (capture == null) {
-            capture = AudioCapture(this, SessionStore.dir(this), this).also { it.start() }
-            Log.i(TAG, "capture started")
+            val owner = OwnerModel(this).also { ownerModel = it }
+            capture = AudioCapture(this, SessionStore.dir(this), owner, this).also { it.start() }
+            Log.i(TAG, "capture started (owner enrolled=${owner.isEnrolled()})")
         }
         return START_STICKY
     }
@@ -46,6 +48,8 @@ class RecorderService : Service(), AudioCapture.Listener {
     override fun onDestroy() {
         capture?.stop()
         capture = null
+        ownerModel?.close()
+        ownerModel = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         super.onDestroy()
