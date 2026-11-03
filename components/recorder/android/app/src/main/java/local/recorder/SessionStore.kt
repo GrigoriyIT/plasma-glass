@@ -37,4 +37,20 @@ object SessionStore {
             f.isFile && (f.name.endsWith(".m4a") || f.name.endsWith(".wav")) && f.lastModified() >= since
         }?.size ?: 0
     }
+
+    // ---- protection from auto-delete (a .keep marker next to the session) ----
+
+    private fun keepFile(session: File): File = File(session.parentFile, session.name + ".keep")
+    fun isProtected(session: File): Boolean = keepFile(session).exists()
+    fun setProtected(session: File, value: Boolean) {
+        val k = keepFile(session)
+        if (value) runCatching { k.createNewFile() } else k.delete()
+    }
+
+    /** Delete a session and its sidecar files (transcript, keep marker). */
+    fun deleteSession(session: File) {
+        session.delete()
+        transcriptFile(session).delete()
+        keepFile(session).delete()
+    }
 }

@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         // Recording is on by default and resumes automatically: starting it here (from the
         // foreground) is what lets it run after a reboot, which the OS blocks from boot.
         if (Prefs.enabled(this) && hasMic() && !RecorderService.running) RecorderService.start(this)
+        Retention.purge(this); Retention.scheduleDaily(this)
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }
@@ -157,6 +158,9 @@ class MainActivity : ComponentActivity() {
         val transcripts = remember(sessions) {
             sessions.associate { it.file.path to SessionStore.readTranscript(it.file) }
         }
+        var protectedPaths by remember(sessions) {
+            mutableStateOf(sessions.filter { SessionStore.isProtected(it.file) }.map { it.file.path }.toSet())
+        }
         val shown = if (query.isBlank()) sessions else sessions.filter { s ->
             transcripts[s.file.path]?.contains(query, ignoreCase = true) == true ||
                 dateFmt.format(Date(s.startedAt)).contains(query)
@@ -222,7 +226,7 @@ class MainActivity : ComponentActivity() {
                         }
                         OutlineButton("Удалить (${selected.size})", enabled = selected.isNotEmpty()) {
                             if (playing in selected) { stopPlayer(); playing = null }
-                            sessions.filter { it.file.path in selected }.forEach { it.file.delete() }
+                            sessions.filter { it.file.path in selected }.forEach { SessionStore.deleteSession(it.file) }
                             selected = emptySet(); selectMode = false
                             sessions = SessionStore.list(this@MainActivity)
                         }
@@ -276,10 +280,16 @@ class MainActivity : ComponentActivity() {
                             selected = if (s.file.path in selected) selected - s.file.path else selected + s.file.path
                         },
                         onToggleExpand = { expanded = if (expanded == s.file.path) null else s.file.path },
+                        protected = s.file.path in protectedPaths,
+                        onToggleProtect = {
+                            val now = s.file.path !in protectedPaths
+                            SessionStore.setProtected(s.file, now)
+                            protectedPaths = if (now) protectedPaths + s.file.path else protectedPaths - s.file.path
+                        },
                         onShare = { share(s.file) },
                         onDelete = {
                             if (playing == s.file.path) { stopPlayer(); playing = null }
-                            s.file.delete(); SessionStore.transcriptFile(s.file).delete()
+                            SessionStore.deleteSession(s.file)
                             sessions = SessionStore.list(this@MainActivity)
                         },
                     )
@@ -297,6 +307,7 @@ class MainActivity : ComponentActivity() {
         var autostartDone by remember { mutableStateOf(Prefs.autostartDone(this)) }
         var modelReady by remember { mutableStateOf(Transcriber.modelReady(this)) }
         var dlProgress by remember { mutableIntStateOf(if (ModelDownloader.downloading) ModelDownloader.progress else -1) }
+        var retention by remember { mutableIntStateOf(Prefs.retentionDays(this)) }
 
         androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
             batteryOk = isIgnoringBattery()
@@ -419,6 +430,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            item {
+                GlassCard {
+                    Text("Авто-удаление", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (retention <= 0) "Записи не удаляются автоматически."
+                        else "Записи старше $retention дней удаляются автоматически. Помеченные замком 🔒 не удаляются.",
+                        color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Никогда", 7 to "7 дней", 30 to "30", 90 to "90").forEach { (d, label) ->
+                            val on = retention == d
+                            Box(
+                                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                    .background(if (on) AccentGrad else Brush.linearGradient(listOf(Color.White.copy(0.10f), Color.White.copy(0.05f))))
+                                    .clickable { retention = d; Prefs.setRetentionDays(this@MainActivity, d) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) { Text(label, color = Color.White.copy(if (on) 1f else 0.7f), fontSize = 13.sp, maxLines = 1, softWrap = false) }
+                        }
+                    }
+                }
+            }
+
             if (!batteryOk) {
                 item {
                     GlassCard {
@@ -501,9 +537,11 @@ class MainActivity : ComponentActivity() {
         selectMode: Boolean,
         selected: Boolean,
         isPlaying: Boolean,
+        protected: Boolean,
         onPlay: () -> Unit,
         onToggleSelect: () -> Unit,
         onToggleExpand: () -> Unit,
+        onToggleProtect: () -> Unit,
         onShare: () -> Unit,
         onDelete: () -> Unit,
     ) {
@@ -543,6 +581,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 if (!selectMode) {
+                    TextButton(onClick = onToggleProtect) {
+                        Text(if (protected) "🔒" else "🔓", fontSize = 16.sp,
+                            color = if (protected) Accent else Color.White.copy(alpha = 0.35f))
+                    }
                     TextButton(onClick = onShare) { Text("↗", fontSize = 20.sp, color = Accent) }
                     TextButton(onClick = onDelete) { Text("✕", fontSize = 18.sp, color = Color.White.copy(alpha = 0.4f)) }
                 }

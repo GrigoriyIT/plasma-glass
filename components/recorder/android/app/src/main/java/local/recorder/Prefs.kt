@@ -14,4 +14,9 @@ object Prefs {
     fun autostartDone(context: Context): Boolean = sp(context).getBoolean("autostart_done", false)
     fun setAutostartDone(context: Context, value: Boolean) =
         sp(context).edit().putBoolean("autostart_done", value).apply()
+
+    /** Auto-delete sessions older than this many days; 0 = never delete. */
+    fun retentionDays(context: Context): Int = sp(context).getInt("retention_days", 30)
+    fun setRetentionDays(context: Context, days: Int) =
+        sp(context).edit().putInt("retention_days", days).apply()
 }

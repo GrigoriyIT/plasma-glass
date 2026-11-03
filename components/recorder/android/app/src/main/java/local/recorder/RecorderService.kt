@@ -69,6 +69,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         Log.i(TAG, "session saved: ${file.name} (${durationMs / 1000}s)")
         updateNotification()
         Transcription.schedule(this)   // transcribe it later, while charging
+        Retention.purge(this)          // drop sessions past the retention period
     }
 
     // ---- foreground plumbing ----
