@@ -308,12 +308,11 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(14.dp))
                     if (sampleCount == 0) {
-                        FilledButton("Записать образец (15с)", enabled = enrollState.isEmpty()) { runEnroll(true) }
+                        FilledButton("Записать образец (15с)", enabled = enrollState.isEmpty(), fill = true) { runEnroll(true) }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledButton("Добавить образец", enabled = enrollState.isEmpty()) { runEnroll(false) }
-                            OutlineButton("Записать заново", enabled = enrollState.isEmpty()) { runEnroll(true) }
-                        }
+                        FilledButton("Добавить образец", enabled = enrollState.isEmpty(), fill = true) { runEnroll(false) }
+                        Spacer(Modifier.height(10.dp))
+                        OutlineButton("Записать заново", enabled = enrollState.isEmpty(), fill = true) { runEnroll(true) }
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "Совет: добавьте образец в условиях реальной встречи — например, с телефоном в кармане.",
@@ -357,11 +356,10 @@ class MainActivity : ComponentActivity() {
                             color = Color.White.copy(alpha = 0.65f), fontSize = 14.sp,
                         )
                         Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledButton("Открыть автозапуск") { openAutostartSettings() }
-                            OutlineButton("Уже включил") {
-                                Prefs.setAutostartDone(this@MainActivity, true); autostartDone = true
-                            }
+                        FilledButton("Открыть автозапуск", fill = true) { openAutostartSettings() }
+                        Spacer(Modifier.height(10.dp))
+                        OutlineButton("Уже включил", fill = true) {
+                            Prefs.setAutostartDone(this@MainActivity, true); autostartDone = true
                         }
                     }
                 }
@@ -509,7 +507,12 @@ class MainActivity : ComponentActivity() {
                 .clickable(enabled = enabled) { onClick() }
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(text, color = Color.White.copy(alpha = if (enabled) 1f else 0.5f), fontWeight = FontWeight.SemiBold) }
+        ) {
+            Text(
+                text, color = Color.White.copy(alpha = if (enabled) 1f else 0.5f),
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+            )
+        }
     }
 
     @Composable
@@ -523,7 +526,12 @@ class MainActivity : ComponentActivity() {
                 .clickable(enabled = enabled) { onClick() }
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text(text, color = Color.White.copy(alpha = if (enabled) 0.95f else 0.4f), fontWeight = FontWeight.Medium) }
+        ) {
+            Text(
+                text, color = Color.White.copy(alpha = if (enabled) 0.95f else 0.4f),
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false,
+            )
+        }
     }
 
     // ---------- actions ----------
