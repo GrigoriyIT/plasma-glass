@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import local.recorder.audio.AudioCapture
@@ -30,9 +32,19 @@ class RecorderService : Service(), AudioCapture.Listener {
 
     @Volatile private var recording = false
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            Watchdog.beat(this@RecorderService)
+            handler.postDelayed(this, HEARTBEAT_MS)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            // An explicit stop must stick: clear the user's intent so the watchdog doesn't
+            // resurrect a recording they deliberately turned off from the notification.
+            ACTION_STOP -> { Prefs.setEnabled(this, false); stopSelf(); return START_NOT_STICKY }
         }
         startForegroundSelf()
         acquireWakeLock()
@@ -42,10 +54,21 @@ class RecorderService : Service(), AudioCapture.Listener {
             Log.i(TAG, "capture started (owner enrolled=${owner.isEnrolled()})")
         }
         running = true
+        Watchdog.beat(this)
+        handler.removeCallbacks(heartbeat)
+        handler.postDelayed(heartbeat, HEARTBEAT_MS)
+        Watchdog.schedule(this) // self-heal if HyperOS kills us later
         return START_STICKY
     }
 
+    /** Swiping the app from recents can kill us — ask the watchdog to bring recording back. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (Prefs.enabled(this)) Watchdog.checkSoon(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        handler.removeCallbacks(heartbeat)
         capture?.stop()
         capture = null
         ownerModel?.close()
@@ -135,6 +158,7 @@ class RecorderService : Service(), AudioCapture.Listener {
         private const val TAG = "RecorderService"
         private const val CHANNEL_ID = "recording"
         private const val NOTIF_ID = 1
+        private const val HEARTBEAT_MS = 60_000L
         const val ACTION_STOP = "local.recorder.STOP"
 
         /** Whether the capture service is currently running (for the UI toggle state). */

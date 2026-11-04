@@ -1,16 +1,10 @@
 package local.recorder
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
-import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -39,12 +33,9 @@ object Transcription {
         WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req)
     }
 
-    /** Debug/manual: run a pass right now via the foreground worker (no charging needed). */
+    /** Debug/manual: run a pass right now in the :bg process (no charging needed). */
     fun runNowForeground(context: Context, notesOnly: Boolean) {
-        val req = OneTimeWorkRequestBuilder<Worker>()
-            .setInputData(androidx.work.workDataOf("notes_only" to notesOnly))
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, req)
+        BgService.start(context, notesOnly)
     }
 
     /** Transcribe, then (if the LLM model is present) summarize — both shared by the worker. */
@@ -106,40 +97,17 @@ object Transcription {
         return done
     }
 
+    /**
+     * Tiny charging-gated trigger: it only hands off to [BgService], which does the heavy
+     * whisper + Qwen work in a separate `:bg` process so it can't drag recording down with it.
+     */
     class Worker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
         override suspend fun doWork(): Result = withContext(Dispatchers.Default) {
-            // Run as a foreground service so the OS doesn't kill a long batch (models are large).
-            runCatching { setForeground(foregroundInfo()) }
-            if (inputData.getBoolean("notes_only", false)) {
-                runNotes(applicationContext) { isStopped }
-            } else {
-                if (Transcriber.modelReady(applicationContext)) runPending(applicationContext) { isStopped }
+            if (Transcriber.modelReady(applicationContext)) {
+                runCatching { BgService.start(applicationContext) }
+                    .onFailure { Log.w(TAG, "bg start blocked: ${it.message}") }
             }
             Result.success()
         }
-
-        private fun foregroundInfo(): ForegroundInfo {
-            val ctx = applicationContext
-            val mgr = ctx.getSystemService(NotificationManager::class.java)
-            if (mgr.getNotificationChannel(CHANNEL) == null) {
-                mgr.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "Расшифровка", NotificationManager.IMPORTANCE_LOW),
-                )
-            }
-            val notif: Notification = Notification.Builder(ctx, CHANNEL)
-                .setContentTitle("Glass Protokol")
-                .setContentText("Расшифровка записей…")
-                .setSmallIcon(android.R.drawable.ic_menu_edit)
-                .setOngoing(true)
-                .build()
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ForegroundInfo(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            } else {
-                ForegroundInfo(NOTIF_ID, notif)
-            }
-        }
     }
-
-    private const val CHANNEL = "transcribe"
-    private const val NOTIF_ID = 2
 }

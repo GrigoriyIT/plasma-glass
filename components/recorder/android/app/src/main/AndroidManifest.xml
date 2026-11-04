@@ -34,6 +34,14 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Heavy transcription + LLM run in a separate :bg process so their ~2.5 GB footprint
+             can't make the always-on recorder a kill target (HyperOS/LMK). -->
+        <service
+            android:name=".BgService"
+            android:exported="false"
+            android:process=":bg"
+            android:foregroundServiceType="dataSync" />
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

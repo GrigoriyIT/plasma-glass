@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
         // foreground) is what lets it run after a reboot, which the OS blocks from boot.
         if (Prefs.enabled(this) && hasMic() && !RecorderService.running) RecorderService.start(this)
         Retention.purge(this); Retention.scheduleDaily(this)
+        Watchdog.schedule(this) // keep recording alive against HyperOS kills
         if (intent?.getBooleanExtra("enroll", false) == true && hasMic()) {
             RecorderService.stop(this); Enroller.enroll(this) {}
         }

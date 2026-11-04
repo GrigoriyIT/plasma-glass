@@ -25,6 +25,9 @@ class BootReceiver : BroadcastReceiver() {
         if (Prefs.enabled(context) && micGranted) {
             runCatching { RecorderService.start(context) }
                 .onFailure { Log.i("BootReceiver", "boot start blocked: ${it.message}") }
+            // Even if the direct mic start was blocked at boot, keep the watchdog running: it
+            // retries the restart and, failing that, tells the user recording needs reopening.
+            Watchdog.schedule(context)
         }
     }
 }
