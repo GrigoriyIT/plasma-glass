@@ -59,7 +59,12 @@ Java_local_recorder_llm_LlamaNative_generate(
     // Context
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t) n_ctx;
-    cp.n_batch = 512;
+    // The whole prompt is submitted as one logical batch (llama_batch_get_one), so n_batch must
+    // cover it or llama_decode hits GGML_ASSERT(n_tokens <= n_batch) and aborts the process.
+    // Prompts are already capped at n_ctx-16 below, so sizing the batch to n_ctx is enough;
+    // the physical micro-batch stays small to keep the compute buffer modest.
+    cp.n_batch = (uint32_t) n_ctx;
+    cp.n_ubatch = 512;
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads;
     llama_context *ctx = llama_init_from_model(model, cp);
