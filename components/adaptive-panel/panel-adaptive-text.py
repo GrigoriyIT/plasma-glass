@@ -114,8 +114,8 @@ def colorizer_settings(cp):
 
 # Never recolor: layout helpers, and Happ, whose tray icon is an opaque
 # black-and-white square that turns into a solid block when masked.
-NO_RECOLOR = {COLORIZER, "org.kde.plasma.panelspacer", "org.kde.plasma.marginsseparator", "Happ",
-              "Glass VPN"}  # Glass VPN draws its own icon: panel-coloured shield + status dot
+NO_RECOLOR = {COLORIZER, "org.kde.plasma.panelspacer", "org.kde.plasma.marginsseparator",
+              "Glass VPN", "TelegramDesktop"}  # Glass VPN and Telegram draw their own coloured icons
 
 
 def force_recolor(panel_widgets):
@@ -183,6 +183,38 @@ def layout_frame(settings, panel_widgets, old_overrides, text_color):
     return cfg
 
 
+def handy_mono(old_overrides, text_color, panel_widgets):
+    """Handy is monochrome in both normal and hovered states."""
+    if isinstance(old_overrides, dict):
+        cfg = old_overrides
+    else:
+        try:
+            cfg = json.loads(old_overrides)
+        except ValueError:
+            cfg = {}
+    cfg.setdefault("overrides", {})
+    cfg.setdefault("associations", [])
+    base = cfg["overrides"].get("handy-mono") or cfg["overrides"].get(LAYOUT_PRESET)
+    if not base:
+        return cfg
+    preset = json.loads(json.dumps(base))
+    preset["normal"]["enabled"] = True
+    preset["normal"]["foregroundColor"].update({"enabled": True, "sourceType": 0,
+                                                  "custom": text_color, "alpha": 1})
+    preset["hovered"]["enabled"] = True
+    preset["hovered"]["foregroundColor"].update({"enabled": True, "sourceType": 0,
+                                                   "custom": text_color, "alpha": 1})
+    cfg["overrides"].pop("handy-hover", None)
+    cfg["overrides"]["handy-mono"] = preset
+    cfg["associations"] = [a for a in cfg["associations"] if a.get("name") not in ("Happ", "Handy")]
+    cfg["associations"].append({"name": "Happ", "presets": ["handy-mono"]})
+    cfg["associations"].append({"name": "Handy", "presets": ["handy-mono"]})
+    for widget in json.loads(panel_widgets):
+        if widget["name"].startswith("tray-icon tray app"):
+            cfg["associations"].append({"id": widget["id"], "name": widget["name"], "presets": ["handy-mono"]})
+    return cfg
+
+
 def main():
     cp = load_config()
     image = current_wallpaper(cp)
@@ -212,6 +244,7 @@ def main():
     if force != old_force or "--force" in sys.argv:
         writes["forceForegroundColor"] = force
     overrides = layout_frame(new, panel_widgets, old_overrides, text)
+    overrides = handy_mono(overrides, text, panel_widgets)
     try:
         old_overrides = json.loads(old_overrides)
     except ValueError:

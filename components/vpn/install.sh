@@ -22,14 +22,30 @@ if ! command -v xray >/dev/null; then
     sudo install -m 755 "$TMP/xray" /usr/local/bin/xray
     rm -rf "$TMP"
 fi
-# TUN without running anything as root
+# TUN capability is retained for compatibility; an active session runs sing-box through the helper.
 sudo setcap cap_net_admin,cap_net_bind_service,cap_net_raw=+ep "$(command -v sing-box)"
+
+# Runtime nftables session, root broker and crash watchdog. No rules are loaded at boot.
+sudo install -Dm 755 "$HERE/linux/glassvpn-helper" /usr/local/lib/glassvpn/glassvpn-helper
+sudo install -Dm 644 "$HERE/linux/glassvpn-session.service" /etc/systemd/system/glassvpn-session.service
+SUDOERS=$(mktemp)
+echo "$USER ALL=(root) NOPASSWD: /usr/local/lib/glassvpn/glassvpn-helper start *, /usr/local/lib/glassvpn/glassvpn-helper stop, /usr/local/lib/glassvpn/glassvpn-helper session-start *, /usr/local/lib/glassvpn/glassvpn-helper session-stop, /usr/local/lib/glassvpn/glassvpn-helper session-status" > "$SUDOERS"
+sudo visudo -cf "$SUDOERS" >/dev/null
+sudo install -m 440 "$SUDOERS" /etc/sudoers.d/glassvpn
+rm -f "$SUDOERS"
+sudo systemctl daemon-reload
+sudo systemctl enable --now glassvpn-session.service
 
 # sing-box sets the TUN link's DNS via systemd-resolved; without this rule
 # every connect/disconnect asks for the password
 sudo install -m 644 "$HERE/50-glassvpn-resolved.rules" /etc/polkit-1/rules.d/50-glassvpn-resolved.rules
 
+if ! python3 -c 'import cryptography' 2>/dev/null; then
+    sudo apt-get update
+    sudo apt-get install -y python3-cryptography
+fi
 install -Dm 755 "$HERE/glassvpn.py" ~/.local/bin/glassvpn
+install -Dm 600 "$HERE/portable.py" ~/.local/bin/portable.py
 install -Dm 644 "$HERE/glassvpn.desktop" ~/.local/share/applications/glassvpn.desktop
 # absolute Exec: at login ~/.local/bin is not on PATH yet, so "Exec=glassvpn" is skipped
 mkdir -p ~/.config/autostart

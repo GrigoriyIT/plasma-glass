@@ -26,6 +26,7 @@ data class Server(
     val encryption: String = "none",
     val mode: String = "",
     val spx: String = "",
+    val sub: String? = null,         // subscription URL, if this server came from one
     val manual: Boolean = false,     // added by hand: kept when subscriptions update
 ) {
     fun toJson(): JSONObject = JSONObject()
@@ -33,7 +34,8 @@ data class Server(
         .put("type", type).put("security", security).put("sni", sni).put("fp", fp)
         .put("pbk", pbk).put("sid", sid).put("flow", flow).put("path", path)
         .put("host_header", hostHeader).put("service_name", serviceName).put("alpn", alpn)
-        .put("encryption", encryption).put("mode", mode).put("spx", spx).put("manual", manual)
+        .put("encryption", encryption).put("mode", mode).put("spx", spx)
+        .put("sub", sub ?: JSONObject.NULL).put("manual", manual)
 
     companion object {
         fun fromJson(o: JSONObject) = Server(
@@ -44,6 +46,7 @@ data class Server(
             path = o.optString("path"), hostHeader = o.optString("host_header"),
             serviceName = o.optString("service_name"), alpn = o.optString("alpn"),
             encryption = o.optString("encryption", "none"), mode = o.optString("mode"), spx = o.optString("spx"),
+            sub = if (o.isNull("sub")) null else o.optString("sub").takeIf { it.isNotEmpty() },
             manual = o.optBoolean("manual"),
         )
     }
@@ -120,6 +123,14 @@ const val TUN_MTU = 8500
 
 val RU_SUFFIXES = listOf("ru", "su", "xn--p1ai", "xn--p1acf", "xn--d1acj3b")  // .рф .рус .дети
 
+val DEFAULT_VPN_ONLY_DOMAINS = listOf(
+    "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "githubcopilot.com", "copilot.microsoft.com", "x.ai", "grok.com",
+    "gemini.google.com", "generativelanguage.googleapis.com", "elevenlabs.io",
+    "notion.so", "notion.com",
+)
+
 // stay outside the tunnel: LAN, link-local, carrier NAT, multicast
 val EXCLUDED_NETS = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
                            "100.64.0.0/10", "224.0.0.0/3")
@@ -166,7 +177,8 @@ fun streamSettings(s: Server): JSONObject {
  * [serverIp] is resolved by the app beforehand, [localDns] is the physical network's
  * resolver: Go has no system resolver on Android.
  */
-fun xrayConfig(s: Server, serverIp: String?, socks: Socks, localDns: List<String>, bypass: Boolean = false): String {
+fun xrayConfig(s: Server, serverIp: String?, socks: Socks, localDns: List<String>, bypass: Boolean = false,
+               vpnOnly: List<String> = DEFAULT_VPN_ONLY_DOMAINS): String {
     val user = obj("id" to s.uuid, "encryption" to s.encryption.ifEmpty { "none" },
                    "flow" to s.flow.takeIf { it.isNotEmpty() })
     val ruDomains = RU_SUFFIXES.map { "domain:$it" } + "geosite:category-ru"
@@ -182,6 +194,10 @@ fun xrayConfig(s: Server, serverIp: String?, socks: Socks, localDns: List<String
         // probes of our own TUN addresses (e.g. Private DNS on 198.18.0.2:853) fail fast
         .put(obj("type" to "field", "ip" to arr("198.18.0.0/15"), "outboundTag" to "block"))
     if (localDns.isNotEmpty()) rules.put(obj("type" to "field", "ip" to arr(localDns), "outboundTag" to "direct"))
+    if (vpnOnly.isNotEmpty()) {
+        rules.put(obj("type" to "field", "domain" to arr(vpnOnly.map { "domain:$it" }),
+                      "outboundTag" to if (bypass) "block" else "proxy"))
+    }
     rules.put(obj("type" to "field", "domain" to arr(ruDomains), "outboundTag" to "direct"))
         .put(obj("type" to "field", "ip" to arr("geoip:private", "geoip:ru"), "outboundTag" to "direct"))
     // server unreachable: everything else goes direct too instead of into a dead tunnel

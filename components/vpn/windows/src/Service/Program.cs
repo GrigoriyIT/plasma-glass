@@ -112,6 +112,8 @@ sealed class PipeServer(Engine engine) : IDisposable
 {
     const int MaxLine = 256 * 1024;
     readonly CancellationTokenSource cts = new();
+    readonly object clientsGate = new();
+    readonly HashSet<NamedPipeServerStream> clients = [];
 
     public void Start() => _ = Task.Run(Loop);
 
@@ -164,6 +166,8 @@ sealed class PipeServer(Engine engine) : IDisposable
     async Task Serve(NamedPipeServerStream server)
     {
         await using var _ = server;
+        lock (clientsGate)
+            clients.Add(server);
         using var reader = new StreamReader(server, new UTF8Encoding(false), false, 4096, leaveOpen: true);
         var writer = new StreamWriter(server, new UTF8Encoding(false), 4096, leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
         try
@@ -197,6 +201,17 @@ sealed class PipeServer(Engine engine) : IDisposable
         catch (Exception e)
         {
             Log.Write($"pipe client: {e}");
+        }
+        finally
+        {
+            bool empty;
+            lock (clientsGate)
+            {
+                clients.Remove(server);
+                empty = clients.Count == 0;
+            }
+            if (empty)
+                engine.ClientDisconnected();
         }
     }
 }

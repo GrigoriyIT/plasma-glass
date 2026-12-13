@@ -25,20 +25,22 @@ sudo xattr -dr com.apple.quarantine /opt/glassvpn 2>/dev/null || true
 
 # password-less start/stop of the tunnel for this user only
 SUDOERS=$(mktemp)
-echo "$USER ALL=(root) NOPASSWD: /opt/glassvpn/glassvpn-helper start *, /opt/glassvpn/glassvpn-helper stop" > "$SUDOERS"
+echo "$USER ALL=(root) NOPASSWD: /opt/glassvpn/glassvpn-helper start *, /opt/glassvpn/glassvpn-helper stop, /opt/glassvpn/glassvpn-helper session-start *, /opt/glassvpn/glassvpn-helper session-stop, /opt/glassvpn/glassvpn-helper session-status" > "$SUDOERS"
 sudo visudo -cf "$SUDOERS" >/dev/null
 sudo install -o root -g wheel -m 440 "$SUDOERS" /etc/sudoers.d/glassvpn
 rm -f "$SUDOERS"
 
 sudo install -o root -g wheel -m 644 "$HERE/local.glassvpn.cleanup.plist" /Library/LaunchDaemons/local.glassvpn.cleanup.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/local.glassvpn.cleanup.plist 2>/dev/null || true
+sudo launchctl bootout system /Library/LaunchDaemons/local.glassvpn.cleanup.plist 2>/dev/null || true
+sudo launchctl bootstrap system /Library/LaunchDaemons/local.glassvpn.cleanup.plist
 
 # the menu bar app
 [ -x "$PY" ] || brew install python@3.13
 mkdir -p "$APPDIR"; chmod 700 "$APPDIR"
 [ -x "$APPDIR/venv/bin/python" ] || "$PY" -m venv "$APPDIR/venv"
-"$APPDIR/venv/bin/pip" install -q --upgrade PyQt6 pyobjc-framework-Cocoa
+"$APPDIR/venv/bin/pip" install -q --upgrade PyQt6 pyobjc-framework-Cocoa cryptography
 install -m 755 "$HERE/../glassvpn.py" "$APPDIR/glassvpn.py"
+install -m 600 "$HERE/../portable.py" "$APPDIR/portable.py"
 
 # "Glass VPN" in Launchpad/Spotlight; LSUIElement keeps it out of the Dock.
 # The bundle executable must be a copy of the Python launcher itself: macOS 26 drops the

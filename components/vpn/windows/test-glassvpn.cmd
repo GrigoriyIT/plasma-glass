@@ -39,6 +39,8 @@ Write-Host ''
 $url = Read-Host 'Ссылка на подписку (Enter — пропустить, если уже добавлена)'
 # the report starts after the link: it must not end up in the file
 Start-Transcript -Path $report -Force | Out-Null
+Start-Process -FilePath (Join-Path $env:ProgramFiles 'GlassVPN\GlassVPN.exe')
+Start-Sleep 3
 if ($url.Trim()) {
     & $ctl add $url.Trim() | Out-Null
     $first = ((& $ctl servers | ConvertFrom-Json).servers | Where-Object { $_.source -ne 'key' } | Select-Object -First 1).name
@@ -75,6 +77,7 @@ if ($wifi) {
 Write-Host ''
 Write-Host '--- service log ---'
 & $ctl logs service 60 | Select-String -NotMatch 'xray: ' | ForEach-Object { $_.Line }
+& $ctl session-stop | Out-Null
 Stop-Transcript | Out-Null
 Write-Host ''
 Write-Host "Отчёт сохранён: $report"

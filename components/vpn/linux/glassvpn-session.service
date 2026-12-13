@@ -1,0 +1,12 @@
+[Unit]
+Description=Glass VPN runtime session watchdog
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/glassvpn/glassvpn-helper session-watch
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

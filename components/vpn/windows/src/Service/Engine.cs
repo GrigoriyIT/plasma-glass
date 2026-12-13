@@ -17,12 +17,14 @@ sealed class Engine : IDisposable
 
     readonly Lock gate = new();
     readonly Job job = new();
+    readonly Barrier barrier = new();
     readonly HttpClient http = new(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(20) };
     Settings settings = Store.LoadSettings();
     List<Server> servers = Store.LoadServers();
     Child? singBox, xray;
     Ports ports = Ports.None;
-    bool wantUp, guard, bypass, probing;
+    bool wantUp, guard, bypass, probing, sessionActive;
+    long sessionOrphanAt = long.MaxValue;
     VpnState state = VpnState.Off;
     int fails, restarts;
     int? probeMs;
@@ -43,6 +45,7 @@ sealed class Engine : IDisposable
 
     public void Start()
     {
+        barrier.CleanupStale();
         Log.Write($"service start, {servers.Count} servers, autoconnect={settings.Autoconnect}");
         lock (gate)
         {
@@ -50,10 +53,6 @@ sealed class Engine : IDisposable
             netSig = phys?.Signature ?? "";
             localDns = phys?.Dns;
             netDirty = false;
-            if (settings.Autoconnect && Current() is not null)
-                Connect();
-            else if (settings.VpnOnly.Count > 0)
-                StartGuard();
         }
         timer = new Timer(_ => Tick(), null, 2000, 2000);
         daily = new Timer(_ => _ = Refresh(), null, TimeSpan.FromSeconds(5), TimeSpan.FromHours(12));
@@ -67,9 +66,61 @@ sealed class Engine : IDisposable
         {
             wantUp = false;
             StopAll();
+            barrier.Stop();
         }
         job.Dispose();
         Log.Write("service stop");
+    }
+
+    bool StartSession()
+    {
+        if (sessionActive)
+            return true;
+        try
+        {
+            barrier.Start(Net.Default());
+            sessionActive = true;
+            sessionOrphanAt = long.MaxValue;
+            StartGuard();
+            if (settings.Autoconnect && Current() is not null)
+                Connect();
+            Log.Write("client session started");
+            return true;
+        }
+        catch (Exception e)
+        {
+            Log.Write($"session start failed: {e}");
+            message = "Не удалось подготовить сетевой сеанс: " + e.Message;
+            StopSession();
+            return false;
+        }
+    }
+
+    void StopSession()
+    {
+        wantUp = false;
+        bypass = false;
+        try
+        {
+            StopAll();
+        }
+        finally
+        {
+            barrier.Stop();
+            sessionActive = false;
+            sessionOrphanAt = long.MaxValue;
+            state = VpnState.Off;
+        }
+        Log.Write("client session stopped; direct networking restored");
+    }
+
+    public void ClientDisconnected()
+    {
+        lock (gate)
+        {
+            if (sessionActive)
+                sessionOrphanAt = Environment.TickCount64 + 10_000;
+        }
     }
 
     public void NetworkChanged() => netDirty = true;
@@ -115,6 +166,12 @@ sealed class Engine : IDisposable
     void TickLocked()
     {
         var now = Environment.TickCount64;
+        if (now >= sessionOrphanAt)
+        {
+            Log.Write("last client disconnected; stopping the network session");
+            StopSession();
+            return;
+        }
         if (resumeAt != 0 && now >= resumeAt)
         {
             resumeAt = 0;
@@ -161,6 +218,8 @@ sealed class Engine : IDisposable
             return;
         Log.Write($"network: {(netSig.Length > 0 ? netSig : "none")} -> {(sig.Length > 0 ? phys!.Name + " " + sig : "none")}, dns {phys?.Dns}");
         netSig = sig;
+        if (sessionActive)
+            barrier.Update(phys);
         if (sig.Length == 0)
             return;
         var dnsChanged = phys!.Dns is not null && phys.Dns != localDns;
@@ -299,6 +358,11 @@ sealed class Engine : IDisposable
 
     bool Connect()
     {
+        if (!sessionActive)
+        {
+            message = "Сетевой сеанс не запущен";
+            return false;
+        }
         var s = Current();
         if (s is null)
         {
@@ -371,7 +435,7 @@ sealed class Engine : IDisposable
     {
         wantUp = false;
         bypass = false;
-        if (settings.VpnOnly.Count > 0)
+        if (sessionActive)
             StartGuard();
         else
             StopAll();
@@ -561,6 +625,11 @@ sealed class Engine : IDisposable
         {
             switch (cmd)
             {
+                case "session-start":
+                    return StartSession() ? Status() : Fail(message ?? "Не удалось запустить сеанс");
+                case "session-stop":
+                    StopSession();
+                    return Status();
                 case "status":
                     return Status();
                 case "connect":
@@ -602,6 +671,44 @@ sealed class Engine : IDisposable
                     return Ok();
                 case "settings":
                     return SettingsReply();
+                case "export":
+                    try
+                    {
+                        return new JsonObject
+                        {
+                            ["ok"] = true,
+                            ["data"] = Portable.Export(settings, servers, (string?)req["password"] ?? ""),
+                        };
+                    }
+                    catch (InvalidDataException e)
+                    {
+                        return Fail(e.Message);
+                    }
+                case "import":
+                    try
+                    {
+                        var (importedSettings, importedServers) = Portable.Import((string?)req["data"] ?? "",
+                            (string?)req["password"] ?? "");
+                        var autoconnect = settings.Autoconnect;
+                        settings = importedSettings;
+                        settings.Autoconnect = autoconnect;
+                        if (settings.Selected is null || importedServers.All(s => s.Name != settings.Selected))
+                            settings.Selected = importedServers.FirstOrDefault()?.Name;
+                        servers = importedServers;
+                        Store.Save(settings);
+                        Store.Save(servers);
+                        if (wantUp)
+                            Connect();
+                        else if (sessionActive)
+                            StartGuard();
+                        else
+                            StopAll();
+                        return Ok();
+                    }
+                    catch (InvalidDataException e)
+                    {
+                        return Fail(e.Message);
+                    }
                 case "set":
                     return Set(req);
                 case "logs":
@@ -656,7 +763,7 @@ sealed class Engine : IDisposable
         {
             if (wantUp)
                 Connect();
-            else if (settings.VpnOnly.Count > 0)
+            else if (sessionActive)
                 StartGuard();
             else
                 StopAll();
@@ -717,6 +824,8 @@ sealed class Engine : IDisposable
             ["server"] = Current()?.Name,
             ["probe_ms"] = probeMs,
             ["guard"] = guard,
+            ["session"] = sessionActive,
+            ["wfp"] = barrier.Active,
             ["rx_bps"] = (long)rates.Rx,
             ["tx_bps"] = (long)rates.Tx,
             ["message"] = message,

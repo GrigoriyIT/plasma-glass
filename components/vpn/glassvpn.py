@@ -36,6 +36,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import portable
 from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QAction, QActionGroup, QColor, QIcon, QPainter, QPainterPath,
                          QPen, QPixmap)
@@ -44,6 +46,8 @@ from PyQt6.QtWidgets import (QApplication, QInputDialog, QMenu, QMessageBox,
 
 APP = "glassvpn"
 IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+SESSION_MODE = IS_MAC or IS_LINUX
 if IS_MAC:
     CONFIG_DIR = Path.home() / "Library/Application Support/GlassVPN"
     STATE_DIR = Path.home() / "Library/Logs/GlassVPN"
@@ -59,6 +63,7 @@ else:
     CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP
     STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / APP
     CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / APP
+    HELPER = "/usr/local/lib/glassvpn/glassvpn-helper"
     SING_BOX = os.environ.get("GLASSVPN_SING_BOX", "/usr/local/bin/sing-box")
     XRAY = os.environ.get("GLASSVPN_XRAY", "/usr/local/bin/xray")
     SB_LOG = STATE_DIR / "sing-box.log"
@@ -91,8 +96,14 @@ RU_SUFFIXES = ["ru", "su", "xn--p1ai", "xn--p1acf", "xn--d1acj3b"]  # .рф .р�
 # sites must never fall back to the direct route
 CLAUDE_DESKTOP = "Claude.app" if sys.platform == "darwin" else "/usr/lib/claude-desktop/"
 CHATGPT_DESKTOP = "ChatGPT.app" if sys.platform == "darwin" else "/usr/lib/chatgpt/"
-DEFAULT_VPN_ONLY = ["claude", CLAUDE_DESKTOP, CHATGPT_DESKTOP, "codex", "anthropic.com", "claude.ai", "claude.com",
-                    "openai.com", "chatgpt.com"]
+DEFAULT_VPN_ONLY = [
+    "claude", CLAUDE_DESKTOP, CHATGPT_DESKTOP, "codex",
+    "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "githubcopilot.com", "copilot.microsoft.com", "x.ai", "grok.com",
+    "gemini.google.com", "generativelanguage.googleapis.com", "elevenlabs.io",
+    "notion.so", "notion.com",
+]
 PRIVATE_NETS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
                 "100.64.0.0/10", "fc00::/7", "fe80::/10"]
 
@@ -112,6 +123,12 @@ def save(path, data):
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
     os.chmod(tmp, 0o600)  # keys and subscription URLs are secrets
     tmp.replace(path)
+
+
+def migrate_default_rules(settings):
+    if int(settings.get("defaults_version", 0)) < 1:
+        settings["vpn_only"] = list(dict.fromkeys(DEFAULT_VPN_ONLY + settings.get("vpn_only", [])))
+        settings["defaults_version"] = 1
 
 
 # ------------------------------------------------------------ parsing -----
@@ -525,7 +542,7 @@ def draw_icon(state, fg, phase=0.0):
 
 class HelperProc:
     """sing-box started as root by the macOS helper, with the Popen methods the tray uses."""
-    PIDFILE = Path("/var/run/glassvpn.pid")
+    PIDFILE = Path("/var/run/glassvpn.pid") if IS_MAC else Path("/run/glassvpn.pid")
 
     def __init__(self, config):
         r = subprocess.run(["sudo", "-n", HELPER, "start", str(config)],
@@ -535,6 +552,10 @@ class HelperProc:
         self.pid = int(self.PIDFILE.read_text())
 
     def poll(self):
+        state = subprocess.run(["ps", "-p", str(self.pid), "-o", "stat="],
+                               capture_output=True, text=True, timeout=2).stdout.strip()
+        if state.startswith("Z"):
+            return 1
         try:
             os.kill(self.pid, 0)
         except PermissionError:   # alive, but owned by root
@@ -554,7 +575,21 @@ class HelperProc:
 
 def helper_stop():
     """Stop sing-box and give the system DNS back; safe to call when nothing runs."""
-    subprocess.run(["sudo", "-n", HELPER, "stop"], capture_output=True, timeout=30)
+    subprocess.run(["sudo", "-n", HELPER, "stop"], capture_output=True, timeout=45)
+
+
+def helper_session_start():
+    result = subprocess.run(["sudo", "-n", HELPER, "session-start", str(os.getpid())],
+                            capture_output=True, text=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or "session start failed")
+
+
+def helper_session_stop():
+    result = subprocess.run(["sudo", "-n", HELPER, "session-stop"],
+                            capture_output=True, text=True, timeout=90)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or "session stop failed")
 
 
 def mac_hide_dock_icon():
@@ -972,6 +1007,8 @@ class Tray:
             self.settings["vpn_only"] = [CLAUDE_DESKTOP if e == "Claude.app" else e
                                          for e in self.settings["vpn_only"]]
         self.settings.setdefault("direct_apps", [])
+        migrate_default_rules(self.settings)
+        save(SETTINGS, self.settings)
         self.guard = False                # sing-box up with the VPN off, blocking the VPN-only list
         self.servers = load(SERVERS, [])
         self.proc = None
@@ -991,9 +1028,11 @@ class Tray:
         self.ticker.start()
         self.pulse = QTimer(interval=120, timeout=self.animate)      # connecting blink
         self.pulse.start()
+        if SESSION_MODE:
+            self.start_guard()
         if self.settings.get("autoconnect") and self.current():
             QTimer.singleShot(1500, self.connect)
-        elif self.settings.get("vpn_only"):
+        elif not SESSION_MODE and self.settings.get("vpn_only"):
             QTimer.singleShot(1500, self.start_guard)
         QTimer.singleShot(4000, lambda: self.update_subscriptions(quiet=True))
         # repair an autostart entry written with a bare "Exec=glassvpn"
@@ -1091,9 +1130,22 @@ class Tray:
                 self.reconnect()
 
     def set_bypass(self, on):
-        if on != self.bypass:
-            self.bypass = on
-            self.restart_xray()
+        if on == self.bypass:
+            return
+        self.bypass = on
+        if SESSION_MODE and self.want_up:
+            s = self.current()
+            if s:
+                direct = pptp_gateways() + resolve(s["host"])
+                save(SB_CONFIG, self.sb_config(s, direct, guard=on))
+                if not self.check_configs([SING_BOX, "check", "-c", str(SB_CONFIG)]):
+                    self.bypass = not on
+                    return
+                if not self.run_sing_box():
+                    self.bypass = not on
+                    return
+                self.guard = on
+        self.restart_xray()
 
     def restart_xray(self):
         """New Xray (fresh links, current mode) under the running TUN."""
@@ -1178,7 +1230,7 @@ class Tray:
         """New lists take effect: rebuild sing-box in whatever mode it is in."""
         if self.want_up:
             self.connect()
-        elif self.settings.get("vpn_only"):
+        elif SESSION_MODE or self.settings.get("vpn_only"):
             self.start_guard()
         elif self.guard:
             self.stop_process()
@@ -1206,6 +1258,57 @@ class Tray:
         upd = sm.addAction("Обновить все подписки")
         upd.setEnabled(bool(subs))
         upd.triggered.connect(lambda: self.update_subscriptions(quiet=False))
+        sm.addSeparator()
+        sm.addAction("Экспорт конфигурации…").triggered.connect(self.export_config)
+        sm.addAction("Импорт конфигурации…").triggered.connect(self.import_config)
+
+    def export_config(self):
+        from PyQt6.QtWidgets import QFileDialog, QLineEdit
+        path, _ = QFileDialog.getSaveFileName(None, "Экспорт конфигурации", "glassvpn-config.gvpn",
+                                             "GlassVPN (*.gvpn)")
+        if not path:
+            return
+        password, ok = QInputDialog.getText(None, "Защита конфигурации",
+                                            "Пароль (не меньше 8 символов):", QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        confirmation, ok = QInputDialog.getText(None, "Защита конфигурации", "Повторите пароль:",
+                                                QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        if password != confirmation:
+            return QMessageBox.warning(None, "Glass VPN", "Пароли не совпадают")
+        try:
+            portable.write(path, portable.seal(self.settings, self.servers, password))
+        except (portable.PortableError, OSError) as e:
+            return QMessageBox.warning(None, "Glass VPN", str(e))
+        QMessageBox.information(None, "Glass VPN", "Конфигурация сохранена в защищённом файле")
+
+    def import_config(self):
+        from PyQt6.QtWidgets import QFileDialog, QLineEdit
+        path, _ = QFileDialog.getOpenFileName(None, "Импорт конфигурации", "",
+                                             "GlassVPN (*.gvpn);;Все файлы (*)")
+        if not path or not self.confirm("Импорт заменит текущие серверы и правила. Продолжить?"):
+            return
+        password, ok = QInputDialog.getText(None, "Импорт конфигурации", "Пароль файла:",
+                                            QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        try:
+            if Path(path).stat().st_size > 4 * 1024 * 1024:
+                raise portable.PortableError("Файл конфигурации слишком большой")
+            settings, servers = portable.open_envelope(Path(path).read_bytes(), password)
+            selected = settings.pop("selected", None)
+            self.settings.update(settings)
+            self.settings["selected"] = selected if selected in {s["name"] for s in servers} else servers[0]["name"] if servers else None
+            self.servers = servers
+            save(SETTINGS, self.settings)
+            save(SERVERS, self.servers)
+            self.apply_rules()
+        except (portable.PortableError, OSError, IndexError) as e:
+            return QMessageBox.warning(None, "Glass VPN", str(e))
+        self.rebuild_menu()
+        self.notify("Glass VPN", "Конфигурация импортирована")
 
     def confirm(self, text):
         return QMessageBox.question(None, "Glass VPN", text) == QMessageBox.StandardButton.Yes
@@ -1334,7 +1437,7 @@ class Tray:
     def run_sing_box(self):
         """Start sing-box with SB_CONFIG, replacing the running one. On macOS the helper
         swaps it in place, keeping the DNS on the tunnel; True on success."""
-        if IS_MAC:
+        if SESSION_MODE:
             try:
                 self.proc = HelperProc(SB_CONFIG)
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
@@ -1400,7 +1503,8 @@ class Tray:
 
     def disconnect(self):
         self.want_up = False
-        if self.settings.get("vpn_only"):
+        self.bypass = False
+        if SESSION_MODE or self.settings.get("vpn_only"):
             self.start_guard()
         else:
             self.stop_process()
@@ -1422,14 +1526,18 @@ class Tray:
 
     def stop_sing_box(self):
         self.stop_child(self.proc)
-        if IS_MAC and isinstance(self.proc, HelperProc) and self.proc.poll() is not None:
+        if SESSION_MODE and isinstance(self.proc, HelperProc) and self.proc.poll() is not None:
             helper_stop()   # sing-box died on its own: still give the DNS back
         self.proc = None
 
     def stop_process(self):
-        self.stop_sing_box()
-        self.stop_xray()
-        self.guard = False
+        try:
+            self.stop_xray()
+        finally:
+            try:
+                self.stop_sing_box()
+            finally:
+                self.guard = False
 
     def check_process(self):
         if self.want_up and not self.is_up():
@@ -1486,7 +1594,7 @@ MAC_LAUNCH_AGENT = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def main():
-    if IS_MAC:
+    if SESSION_MODE:
         import fcntl
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         lock = open(CACHE_DIR / "instance.lock", "w")
@@ -1495,7 +1603,11 @@ def main():
         except OSError:
             return 0   # already running
         main.lock = lock
-        helper_stop()   # a crash last time may have left sing-box or the DNS override behind
+        try:
+            helper_session_start()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            print(f"Glass VPN session start failed: {exc}", file=sys.stderr)
+            return 1
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Glass VPN")
@@ -1506,7 +1618,15 @@ def main():
         QMessageBox.critical(None, "Glass VPN", "Системный трей недоступен.")
         return 1
     tray = Tray(app)
-    app.aboutToQuit.connect(tray.stop_process)   # never leave sing-box/Xray behind
+
+    def shutdown():
+        try:
+            tray.stop_process()
+        finally:
+            if SESSION_MODE:
+                helper_session_stop()
+
+    app.aboutToQuit.connect(shutdown)
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
     return app.exec()
 

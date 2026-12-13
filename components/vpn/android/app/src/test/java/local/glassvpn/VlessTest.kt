@@ -98,6 +98,20 @@ class VlessTest {
         System.getenv("GLASSVPN_DUMP_BYPASS")?.let { File(it).writeText(bypass.toString(2)) }
     }
 
+    @Test fun vpnOnlyUsesVpnAndIsBlockedDuringFallback() {
+        val s = parseVless(reality)!!
+        val socks = Socks(12345, "u", "p", 12346)
+        fun rule(bypass: Boolean): JSONObject {
+            val cfg = JSONObject(xrayConfig(s, "203.0.113.7", socks, listOf("192.168.1.1"),
+                bypass = bypass, vpnOnly = listOf("example.com")))
+            val rules = cfg.getJSONObject("routing").getJSONArray("rules")
+            return List(rules.length()) { rules.getJSONObject(it) }
+                .first { it.has("domain") && it.getJSONArray("domain").getString(0) == "domain:example.com" }
+        }
+        assertEquals("proxy", rule(false).getString("outboundTag"))
+        assertEquals("block", rule(true).getString("outboundTag"))
+    }
+
     @Test fun hevConfigQuotes() {
         val y = hevConfig(Socks(1080, "a'b", "c"))
         assertTrue(y.contains("username: 'a''b'"))

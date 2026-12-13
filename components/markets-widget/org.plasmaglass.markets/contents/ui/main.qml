@@ -17,7 +17,7 @@ PlasmoidItem {
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     preferredRepresentation: fullRepresentation
 
-    readonly property string iss: "https://iss.moex.com/iss/engines/futures/markets/forts/securities"
+    readonly property string iss: "http://iss.moex.com/iss/engines/futures/markets/forts/securities"
     // hourPct / dayPct: move thresholds that count as "sharp"
     readonly property var instruments: [
         { key: "USD", title: "USD/RUB", secid: "USDRUBF", cbrCode: "USD", cbrId: "R01235", decimals: 2, prefix: "", hourPct: 0.8, dayPct: 1.5 },

@@ -48,6 +48,12 @@ class Store(context: Context) {
         get() = prefs.getBoolean("fallback_direct", true)
         set(v) = prefs.edit().putBoolean("fallback_direct", v).apply()
 
+    /** Domains that must use the VPN while the service runs and are blocked during server loss. */
+    var vpnOnly: List<String>
+        get() = prefs.getString("vpn_only", null)?.let { s -> JSONArray(s).let { a -> List(a.length()) { a.getString(it) } } }
+            ?: DEFAULT_VPN_ONLY_DOMAINS
+        set(v) = prefs.edit().putString("vpn_only", JSONArray(v).toString()).apply()
+
     /** Packages that bypass the tunnel completely. */
     var excluded: Set<String>
         get() = prefs.getStringSet("excluded", emptySet())!!.toSet()
@@ -60,6 +66,23 @@ class Store(context: Context) {
         set(v) = prefs.edit().putString("latency", JSONObject().apply {
             v.forEach { (k, ms) -> put(k, ms ?: JSONObject.NULL) }
         }.toString()).apply()
+
+    fun replacePortable(settings: PortableSettings, importedServers: List<Server>) {
+        val domains = settings.vpnOnly.filter {
+            '.' in it && !it.endsWith(".app") && !it.endsWith(".exe") && '/' !in it && '\\' !in it
+        }
+        val selected = importedServers.firstOrNull { it.name == settings.selected }?.name
+            ?: importedServers.firstOrNull()?.name
+        prefs.edit()
+            .putString("subscriptions", JSONArray(settings.subscriptions).toString())
+            .putString("selected", selected)
+            .putBoolean("fallback_direct", settings.fallbackDirect)
+            .putString("vpn_only", JSONArray(domains).toString())
+            .putStringSet("excluded", settings.directApps.toSet())
+            .putString("servers", JSONArray(importedServers.map { it.toJson() }).toString())
+            .remove("latency")
+            .apply()
+    }
 
     fun current(): Server? {
         val all = servers
@@ -91,7 +114,7 @@ fun Store.updateSubscriptions(): String {
     val errors = mutableListOf<String>()
     for (url in subs) {
         try {
-            fresh += fetchSubscription(url, GlassVpnService.socks)
+            fresh += fetchSubscription(url, GlassVpnService.socks).map { it.copy(sub = url) }
         } catch (e: Exception) {   // network, HTTP, decoding
             errors += e.message ?: e.javaClass.simpleName
         }

@@ -11,7 +11,7 @@ static class Net
 {
     /// <summary>The physical network the machine is on: when it changes (Wi-Fi ↔ Ethernet,
     /// another network, LTE) Xray's long-lived links hang on the old one.</summary>
-    public sealed record Physical(string Id, string Name, string Gateway, string Address, string? Dns)
+    public sealed record Physical(string Id, string Name, string Gateway, string Address, string? Dns, int Index)
     {
         public string Signature => $"{Id}|{Gateway}|{Address}";
     }
@@ -52,7 +52,8 @@ static class Net
             if (rank < bestRank)
             {
                 bestRank = rank;
-                best = new Physical(nic.Id, nic.Name, gw.ToString(), addr.ToString(), dns?.ToString());
+                best = new Physical(nic.Id, nic.Name, gw.ToString(), addr.ToString(), dns?.ToString(),
+                    ip.GetIPv4Properties().Index);
             }
         }
         return best;

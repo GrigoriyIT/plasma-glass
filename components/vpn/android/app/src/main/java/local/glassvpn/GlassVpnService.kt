@@ -217,11 +217,8 @@ class GlassVpnService : VpnService() {
                 Libv2ray.initCoreEnv(filesDir.absolutePath, "")
                 coreEnvReady = true
             }
-            core = Libv2ray.newCoreController(CoreCallbacks()).also {
-                it.startLoop(xrayConfig(s, serverIp, creds, localDns, bypass), 0)
-            }
         } catch (e: Exception) {
-            Log.e(TAG, "xray", e)
+            Log.e(TAG, "xray init", e)
             return fail("Xray: ${e.message}")
         }
 
@@ -251,6 +248,14 @@ class GlassVpnService : VpnService() {
         val conf = File(filesDir, "hev.yaml")
         conf.writeText(hevConfig(creds))      // app-private; holds the SOCKS password
         if (!TProxyService.TProxyStartService(conf.absolutePath, tun!!.fd)) return fail("Не запустился TUN")
+        try {
+            core = Libv2ray.newCoreController(CoreCallbacks()).also {
+                it.startLoop(xrayConfig(s, serverIp, creds, localDns, bypass, store.vpnOnly), 0)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "xray", e)
+            return fail("Xray: ${e.message}")
+        }
 
         running = true
         failures = 0
@@ -335,7 +340,7 @@ class GlassVpnService : VpnService() {
         restarting = true
         try {
             core?.stopLoop()
-            core?.startLoop(xrayConfig(s, serverIp, creds, localDns, bypass), 0)
+            core?.startLoop(xrayConfig(s, serverIp, creds, localDns, bypass, Store(this).vpnOnly), 0)
         } catch (e: Exception) {
             Log.e(TAG, "xray restart", e)
         } finally {

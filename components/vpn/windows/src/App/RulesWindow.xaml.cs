@@ -191,6 +191,98 @@ public sealed partial class RulesWindow : Window
                                    || i.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
+    async Task<string?> Password(string title, bool repeat = false)
+    {
+        var first = new PasswordBox { PlaceholderText = "Пароль" };
+        var second = new PasswordBox { PlaceholderText = "Повторите пароль" };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = title,
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = "Не меньше 8 символов", TextWrapping = Microsoft.UI.Xaml.TextWrapping.Wrap },
+                    first,
+                    repeat ? second : new PasswordBox { Visibility = Visibility.Collapsed },
+                },
+            },
+            PrimaryButtonText = "Продолжить", CloseButtonText = "Отмена", DefaultButton = ContentDialogButton.Primary,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+            return null;
+        if (first.Password.Length < 8)
+        {
+            Footer.Text = "Пароль должен содержать не меньше 8 символов";
+            return null;
+        }
+        if (repeat && first.Password != second.Password)
+        {
+            Footer.Text = "Пароли не совпадают";
+            return null;
+        }
+        return first.Password;
+    }
+
+    static string? Error(JsonObject? reply) => reply is null ? "Служба не отвечает"
+        : (bool?)reply["ok"] == true ? null : (string?)reply["error"] ?? "Ошибка";
+
+    async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                                          SuggestedFileName = "glassvpn-config" };
+        picker.FileTypeChoices.Add("GlassVPN", [".gvpn"]);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (await picker.PickSaveFileAsync() is not { } file)
+            return;
+        if (await Password("Защита конфигурации", repeat: true) is not { } password)
+            return;
+        var reply = await app.Actions.Call("export", new JsonObject { ["password"] = password }, timeoutSec: 60);
+        if (Error(reply) is { } error)
+        {
+            Footer.Text = error;
+            return;
+        }
+        await File.WriteAllTextAsync(file.Path, (string?)reply!["data"] ?? "");
+        Footer.Text = "Конфигурация сохранена в защищённом файле";
+    }
+
+    async void Import_Click(object sender, RoutedEventArgs e)
+    {
+        await Apply();
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+        picker.FileTypeFilter.Add(".gvpn");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (await picker.PickSingleFileAsync() is not { } file)
+            return;
+        var confirm = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = "Импорт конфигурации",
+            Content = "Импорт заменит текущие серверы и правила. Продолжить?",
+            PrimaryButtonText = "Импортировать", CloseButtonText = "Отмена", DefaultButton = ContentDialogButton.Close,
+        };
+        if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+            return;
+        if (await Password("Пароль файла") is not { } password)
+            return;
+        if (new FileInfo(file.Path).Length > 4 * 1024 * 1024)
+        {
+            Footer.Text = "Файл конфигурации слишком большой";
+            return;
+        }
+        var data = await File.ReadAllTextAsync(file.Path);
+        var reply = await app.Actions.Call("import", new JsonObject { ["data"] = data, ["password"] = password }, timeoutSec: 60);
+        if (Error(reply) is { } error)
+        {
+            Footer.Text = error;
+            return;
+        }
+        await Load();
+        await app.Poll();
+        Footer.Text = "Конфигурация импортирована";
+    }
+
     void AddSite_Click(object sender, RoutedEventArgs e) => AddSite();
 
     void SiteBox_KeyDown(object sender, KeyRoutedEventArgs e)

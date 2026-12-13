@@ -3,6 +3,7 @@ package local.glassvpn
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
 import android.provider.Settings
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +76,21 @@ class MainActivity : ComponentActivity() {
     private enum class Page { MAIN, CHECK, SETTINGS, APPS }
     private var page by mutableStateOf(Page.MAIN)
     private val removeQueue = ArrayDeque<VpnApp>()
+    private var portableUri by mutableStateOf<Uri?>(null)
+    private var portableMode by mutableStateOf<String?>(null)
+
+    private val exportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) {
+            portableUri = uri
+            portableMode = "export"
+        }
+    }
+    private val importFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            portableUri = uri
+            portableMode = "import"
+        }
+    }
 
     // one system uninstall dialog after another for "remove all"
     private val removal: androidx.activity.result.ActivityResultLauncher<Intent> = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -108,12 +125,18 @@ class MainActivity : ComponentActivity() {
                     Page.MAIN -> if (tv) TvScreen(st, dark) else Screen(st, dark)
                     Page.CHECK -> CheckScreen(dark)
                     Page.SETTINGS -> SettingsScreen(dark, store, onBack = { page = Page.MAIN },
-                                                    onApps = { page = Page.APPS }, open = ::open)
+                                                    onApps = { page = Page.APPS },
+                                                    onExport = { exportFile.launch("glassvpn-config.gvpn") },
+                                                    onImport = { importFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                                                    open = ::open)
                     Page.APPS -> AppsScreen(dark, store) { changed ->
                         page = Page.SETTINGS
                         // the exclusion list is fixed when the TUN is built: rebuild it
                         if (changed && GlassVpnService.status.value.state != VpnState.OFF) GlassVpnService.start(this)
                     }
+                }
+                portableMode?.let { mode ->
+                    PortableDialog(mode, onDismiss = { portableMode = null; portableUri = null }, onConfirm = ::applyPortable)
                 }
               }
             }
@@ -196,6 +219,49 @@ class MainActivity : ComponentActivity() {
         thread {
             val msg = work()
             runOnUiThread { busy = false; reload(); msg?.let(::toast) }
+        }
+    }
+
+    private fun readPortable(uri: Uri): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val input = contentResolver.openInputStream(uri)
+            ?: throw java.io.IOException("Не удалось открыть файл")
+        input.use {
+            val buffer = ByteArray(16384)
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                if (out.size() + count > 4 * 1024 * 1024 + 1) throw PortableException("Файл конфигурации слишком большой")
+                out.write(buffer, 0, count)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun applyPortable(password: String) {
+        val mode = portableMode ?: return
+        val uri = portableUri ?: return
+        portableMode = null
+        portableUri = null
+        background {
+            try {
+                if (mode == "export") {
+                    val data = store.exportPortable(password)
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(data) }
+                        ?: throw java.io.IOException("Не удалось создать файл")
+                    "Конфигурация сохранена"
+                } else {
+                    store.importPortable(readPortable(uri), password)
+                    if (GlassVpnService.status.value.state != VpnState.OFF) GlassVpnService.start(this)
+                    "Конфигурация импортирована"
+                }
+            } catch (e: PortableException) {
+                e.message
+            } catch (e: java.io.IOException) {
+                "Не удалось прочитать или сохранить файл"
+            } catch (e: Exception) {
+                "Ошибка переноса конфигурации"
+            }
         }
     }
 
@@ -489,6 +555,38 @@ class MainActivity : ComponentActivity() {
                 Icon(Icons.Filled.CheckCircle, null, Modifier.size(20.dp), tint = GlassColors.Accent)
             }
         }
+    }
+
+    @Composable
+    private fun PortableDialog(mode: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+        var password by remember(mode) { mutableStateOf("") }
+        var confirmation by remember(mode) { mutableStateOf("") }
+        val export = mode == "export"
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(if (export) "Экспорт конфигурации" else "Импорт конфигурации") },
+            text = {
+                Column {
+                    Text(if (export) "Задайте пароль для защиты серверов и правил (не меньше 8 символов)."
+                         else "Введите пароль файла. Текущие серверы и правила будут заменены.",
+                         fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                      label = { Text("Пароль") }, visualTransformation = PasswordVisualTransformation())
+                    if (export) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(confirmation, { confirmation = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                          label = { Text("Повторите пароль") }, visualTransformation = PasswordVisualTransformation())
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onConfirm(password) },
+                           enabled = password.length >= 8 && (!export || password == confirmation)) {
+                    Text(if (export) "Сохранить" else "Импортировать")
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        )
     }
 
     @Composable

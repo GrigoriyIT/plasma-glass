@@ -140,21 +140,25 @@ private fun miuiAutostart(ctx: Context): Boolean? = try {
 }
 
 /**
- * Background limits. Xiaomi swaps Android's battery-optimisation dialog for its own "Activity
- * control" page, whose "No restrictions" never reaches Android's list and can't be read by apps
- * (not even over adb) — so there it is a hint, not a warning, and Autostart is what gets checked.
+ * MIUI/HyperOS swaps Android's battery-optimisation dialog for its own "Activity control" page,
+ * whose "No restrictions" never reaches Android's list and can't be read by apps (not even over
+ * adb). Check that its Autostart activity actually exists: Xiaomi devices also run AOSP-derived
+ * firmware, which has neither that activity nor a separate autostart permission.
  */
 fun backgroundChecks(ctx: Context): List<Check> {
     val pkgUri = Uri.parse("package:${ctx.packageName}")
     val battery = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
     val unrestricted = ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
-    if (!isXiaomi) {
-        return listOf(if (unrestricted) Check("Работа в фоне", "Без ограничений", Level.OK)
-                      else Check("Работа в фоне", "Android может останавливать VPN при экономии заряда",
-                                 Level.WARN, "Разрешить", battery))
-    }
     val autostartPage = Intent().setClassName("com.miui.securitycenter",
                                               "com.miui.permcenter.autostart.AutoStartManagementActivity")
+    val hasMiuiAutostart = isXiaomi && ctx.packageManager.resolveActivity(autostartPage, 0) != null
+    if (!hasMiuiAutostart) {
+        return listOf(
+            Check("Автозапуск", "Отдельное системное разрешение не требуется", Level.OK),
+            if (unrestricted) Check("Работа в фоне", "Без ограничений", Level.OK)
+            else Check("Работа в фоне", "Android может останавливать VPN при экономии заряда",
+                       Level.WARN, "Разрешить", battery))
+    }
     val autostart = when (miuiAutostart(ctx)) {
         true -> Check("Автозапуск", "Разрешён", Level.OK)
         false -> Check("Автозапуск", "Выключен: Xiaomi не даст VPN подняться после перезагрузки и " +

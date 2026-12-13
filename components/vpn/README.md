@@ -6,7 +6,9 @@ A small tray client for VLESS subscriptions: [Xray-core](https://github.com/XTLS
 
 - Blocked resources go through the VPN; the local network and Russian sites
   (`.ru`, `.рф`, `.su`, sing-geosite `category-ru`, sing-geoip `ru`) go direct.
-- System-wide TUN mode (IPv4; networks here usually have no IPv6). sing-box gets `cap_net_admin` via `setcap`, so nothing runs as root.
+- System-wide TUN mode (IPv4; networks here usually have no IPv6). On Linux and macOS an active
+  client session runs sing-box through a root helper; a runtime firewall prevents desktop traffic
+  from escaping through the physical interface. Xray receives only the selected endpoint exception.
 - Gateways of NetworkManager VPN connections (e.g. a PPTP link home) bypass the tunnel.
 - Subscriptions: plain or base64 lists of `vless://` links; transports tcp, grpc, ws,
   httpupgrade, xhttp; security none, tls, reality; VLESS Encryption.
@@ -24,17 +26,34 @@ A small tray client for VLESS subscriptions: [Xray-core](https://github.com/XTLS
   Menu: «Напрямую, если сервер недоступен» (on by default). On a new network (another default
   gateway or interface) Xray is restarted at once — its links to the old one would hang.
 
-Files: settings and servers in `~/.config/glassvpn/` (mode 600), sing-box config and log
-in `~/.local/state/glassvpn/`.
+Files: settings and servers in `~/.config/glassvpn/` (mode 600), desktop configs in
+`~/.local/state/glassvpn/`, privileged session logs in `/var/log/glassvpn/`.
 
 ```bash
 components/vpn/install.sh
 ```
 
+On Linux the installer deploys `linux/glassvpn-helper`, a restricted sudoers rule and a
+`glassvpn-session` systemd watchdog. Runtime `nftables` rules exist only while the client runs:
+guard and server fallback block the VPN-only list but let other traffic through the root broker;
+a clean exit or a client crash stops the cores and removes the table. Reboot leaves no session
+firewall behind. `linux/test_session.py` runs the offline tests.
+
 `install.sh` also installs a polkit rule (`50-glassvpn-resolved.rules`): sing-box sets the
 DNS of its TUN link through systemd-resolved on every connect and reverts it on disconnect,
 and without the rule each of those calls asks for the password. It allows only resolved's
 per-link DNS actions, only for local active sessions of users in the `sudo` group.
+
+## Перенос конфигурации
+
+Все клиенты читают и создают файл `.gvpn` одного формата. Внутри: серверы, подписки,
+выбранный сервер, VPN-only правила, список приложений в обход VPN и режим прямого доступа
+при недоступном сервере. Файл шифруется AES-256-GCM, ключ выводится из пароля пользователя
+через PBKDF2-HMAC-SHA256 (600 000 итераций). Пароль не сохраняется и не пишется в журнал.
+Импорт заменяет серверы и правила только после подтверждения и успешной расшифровки.
+На macOS и Linux действия находятся в меню «Источники», на Android — в настройках,
+на Windows — в окне «Правила». Python-клиенту нужен пакет `cryptography`; он добавлен в
+установщики. Сетевая реализация остаётся платформенной: PF, nftables, WFP и Android VpnService.
 
 ## macOS
 
@@ -43,12 +62,24 @@ components/vpn/macos/install.sh
 ```
 
 Same client, menu bar icon instead of the tray. macOS has no file capabilities, so sing-box runs as
-root through `macos/glassvpn-helper` (in `/opt/glassvpn`, root-owned; a sudoers rule allows only
-`start <config>` and `stop`). The helper accepts only the config shape the client generates, forces
-log/cache paths, and points the system DNS at the tunnel while it is up, restoring it on stop (and at
-boot via `local.glassvpn.cleanup`). Settings in `~/Library/Application Support/GlassVPN`, logs in
-`~/Library/Logs/GlassVPN`. `macos/switch-test.sh` moves a Mac from another VPN to Glass VPN with an
-automatic rollback; `macos/make-icon.py` draws the app icon.
+root through `macos/glassvpn-helper` (in `/opt/glassvpn`, root-owned; sudoers permits only the specific
+session and config commands). The helper accepts only the config shape the client generates, forces
+log/cache paths, and points the system DNS at the tunnel while it is up.
+
+While the client is running, a runtime PF anchor prevents desktop processes from escaping through the
+physical interface. The root sing-box broker handles Russian and direct traffic; Xray gets a direct
+exception only for the selected VPN endpoint. The client starts in guard mode, so a server outage or
+manual disconnect blocks the *only through VPN* list while everything else goes direct. Replacing the
+TUN does not remove PF. A full client exit stops both cores, restores DNS and empties PF. A launchd
+watchdog does the same after a client crash; the persistent anchor is empty at boot.
+
+Settings in `~/Library/Application Support/GlassVPN`, logs in `~/Library/Logs/GlassVPN`.
+`macos/install-session.py` applies the session update with an autonomous rollback.
+`macos/test_session.py` runs the offline tests. `macos/test-runtime-session.py` (administrator)
+checks physical leaks during repeated TUN replacement, server loss/recovery, core and client crashes,
+and clean exit, restoring the client and network settings in `finally`.
+`macos/switch-test.sh` moves a Mac from another VPN to Glass VPN with an automatic rollback;
+`macos/make-icon.py` draws the app icon.
 
 The app bundle's executable is a copy of the Python launcher (script passed via `LSEnvironment` and
 `sitecustomize.py`): macOS 26 silently drops the menu bar item of an app whose executable is a shell
@@ -71,6 +102,9 @@ TUN → [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) → SOC
 Xray in-process ([AndroidLibXrayLite](https://github.com/2dust/AndroidLibXrayLite)) → VLESS.
 
 - Russian sites (`.ru`, `.рф`, `.su`, `geosite:category-ru`, `geoip:ru`) and the LAN go direct.
+- The shared VPN-only domains always use the server while the service runs and are explicitly
+  blackholed during server loss. Packages deliberately excluded by the user remain a direct,
+  system-level exception. Closing the TUN restores ordinary direct networking.
 - DNS: hev answers every query with an address from 198.19.0.0/16 and hands Xray the name, so
   routing is by domain and blocked names are resolved on the server side. Direct names are resolved
   through the physical network's DNS server (Go has no system resolver on Android); Xray restarts
@@ -86,16 +120,16 @@ Xray in-process ([AndroidLibXrayLite](https://github.com/2dust/AndroidLibXrayLit
   keeps checking; when it answers, traffic goes back through the VPN. Setting, on by default.
 - Shield button with the same status colours as the tray icon; the live check fetches
   `generate_204` through Xray every 4 s while the screen is on. Speed and latency in the notification.
-- Quick Settings tile; "Always-on VPN" and "Block connections without VPN" in the system settings work.
+- Quick Settings tile. Always-on and the system lockdown switch are supported and can be enabled
+  in Android's VPN settings. With both options off, closing the TUN restores direct networking;
+  with Always-on enabled, Android starts the service again. App-level boot start remains available.
 - Settings: connect when the app opens, connect after boot (and after an app update if the tunnel
-  was on), and apps that bypass the tunnel: the system routes them, DNS included, outside the VPN
-  (with "Block connections without VPN" they get no network at all). Time connected on the main
-  screen and as a chronometer in the notification.
+  was on), and apps that bypass the tunnel: the system routes them, DNS included, outside the VPN.
+  Time connected on the main screen and as a chronometer in the notification.
 - Android TV: launcher banner (`make-banner.py`, Inter font), a two-pane remote-friendly screen with a
   clear focus ring, and "Add" shows a QR code — the phone opens a page the TV serves on the LAN (one
   secret path, only while the dialog is open) and pastes the subscription there. Settings and checks
-  that Android TV lacks are hidden; always-on is set once with
-  `adb shell settings put secure always_on_vpn_app local.glassvpn`.
+  that Android TV lacks are hidden; boot start is available in the app's settings.
 - Android TV 9: after a long standby some TVs (Xiaomi Mi TV) drop Wi-Fi on wake and the system
   finds it again only after minutes; for 4 minutes after the screen comes on, while there is no
   network, the app asks Wi-Fi for a full rescan every 10 s.
@@ -123,10 +157,12 @@ A native client, not a port of `glassvpn.py`: a Windows service does the work, a
 shows and controls it.
 
 - **Service** `GlassVPN` (.NET 10, self-contained and trimmed, runs as LocalSystem, starts at boot,
-  restarts itself after a crash): runs sing-box (wintun TUN, `strict_route`) and Xray under a Job
-  Object, so the cores die with it — no orphaned tunnel. Same routing as the other clients:
-  Russian sites and the LAN direct, the rest through the server, the "only through the VPN" list
-  never direct (blocked while the VPN is off), traffic direct while the server is unreachable.
+  restarts itself after a crash): a network session starts when the tray opens and stops when it
+  exits or its last pipe disconnects. Non-persistent WFP filters block physical egress while
+  permitting the service, cores and LAN; they are deleted on stop and at service recovery, and BFE
+  removes them on restart or reboot. Sing-box (wintun TUN, `strict_route`) and Xray run under a Job Object, so the
+  cores die with the service. Same routing as the other clients: Russian sites and the LAN direct,
+  the rest through the server, the VPN-only list blocked when the VPN is off or unreachable.
 - Reacts to system events instead of polling: resume from sleep (fresh Xray after 5 s) and address
   changes (fresh Xray; a full reconnect when the network's DNS server changed).
 - Xray's local SOCKS ports are random and password-protected for each connection.
@@ -135,14 +171,16 @@ shows and controls it.
 - Settings and keys in `%ProgramData%\GlassVPN` (SYSTEM and Administrators only), sealed with DPAPI;
   logs in `%ProgramData%\GlassVPN\logs`, 1 MB each with one old copy (the cores log through the service).
 - Control: a local named pipe `\\.\pipe\GlassVPN` (one JSON object per line), for the tray app
-  and for `glassvpnctl` (`status`, `connect`, `add <subscription or vless://>`, `servers`, `logs`…;
-  a `.cmd` that runs the service's exe with `--ctl`, so no second copy of .NET).
+  and for `glassvpnctl` (`status`, `connect`, `add <subscription or vless://>`, `servers`,
+  `export <file.gvpn>`, `import <file.gvpn>`, `logs`…; a `.cmd` that runs the service's exe
+  with `--ctl`, so no second copy of .NET).
 - **Tray app** `GlassVPN.exe` (WinUI 3, Windows App SDK carried along — LTSC has no Store): the
   shield icon of the other clients with a status dot, light/dark taskbar variants
   (`make-icons.py`); a click opens a Desktop Acrylic flyout over the tray — state and power button,
   speed, servers (right-click or Delete removes a key or a subscription), add a subscription or
   keys, rules, two switches. Notifications when traffic falls back to direct and back. Starts at
-  sign-in, Start menu entry; Exit leaves the VPN running. Idle in the tray: ~64 MB, 20 MB private.
+  sign-in, Start menu entry; Exit stops the network session and restores direct access. The service
+  itself remains available for the next client. Idle in the tray: ~64 MB, 20 MB private.
 
 Install: `GlassVPN-<version>.msi` (per machine, one UAC prompt; upgrades in place, closing the tray
 app; an uninstall keeps the settings and keys in ProgramData). Build on Windows with the .NET 10 SDK

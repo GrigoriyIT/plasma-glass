@@ -1,0 +1,425 @@
+#!/usr/bin/python3 -I
+"""Glass VPN Linux session helper: runtime nftables, cores and crash cleanup."""
+import fcntl
+import ipaddress
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE = Path('/usr/local/lib/glassvpn')
+SING_BOX = Path('/usr/local/bin/sing-box')
+XRAY = Path('/usr/local/bin/xray')
+RUN = Path('/run/glassvpn')
+STATE = Path('/var/lib/glassvpn')
+CONFIG = RUN / 'sing-box.json'
+PIDFILE = Path('/run/glassvpn.pid')
+LOG = Path('/var/log/glassvpn/sing-box.log')
+SESSION_LOG = Path('/var/log/glassvpn/session.log')
+SESSION = RUN / 'session.json'
+LOCK = RUN / 'session.lock'
+TUN = 'glassvpn0'
+TABLE = 'glassvpn_session'
+ALLOWED_TOP = {'log', 'dns', 'inbounds', 'outbounds', 'route', 'experimental'}
+
+
+def log(message):
+    line = datetime.now(timezone.utc).isoformat() + ' ' + message
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with SESSION_LOG.open('a') as stream:
+            stream.write(line + '\n')
+        os.chmod(SESSION_LOG, 0o600)
+        if SESSION_LOG.stat().st_size > 1 << 20:
+            SESSION_LOG.replace(SESSION_LOG.with_suffix('.log.1'))
+    except OSError:
+        pass
+
+
+def run(*cmd, timeout=30):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=True).stdout
+
+
+def atomic(path, data, mode=0o600):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.new')
+    if temp.exists() or temp.is_symlink():
+        temp.unlink()
+    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chown(temp, 0, 0)
+    os.chmod(temp, mode)
+    os.replace(temp, path)
+
+
+def fail(message):
+    raise RuntimeError(message)
+
+
+def locked():
+    class Lock:
+        def __enter__(self):
+            RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.stream = open(LOCK, 'a')
+            fcntl.flock(self.stream, fcntl.LOCK_EX)
+            return self
+
+        def __exit__(self, *args):
+            fcntl.flock(self.stream, fcntl.LOCK_UN)
+            self.stream.close()
+    return Lock()
+
+
+def sanitize(cfg):
+    if not isinstance(cfg, dict) or set(cfg) - ALLOWED_TOP:
+        fail('unexpected config sections')
+    level = str(cfg.get('log', {}).get('level', 'warn'))
+    cfg['log'] = {'level': level, 'output': str(LOG), 'timestamp': True}
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cfg['experimental'] = {'cache_file': {'enabled': True, 'path': str(STATE / 'cache.db')}}
+    inbounds = cfg.get('inbounds', [])
+    if not inbounds or any(ib.get('type') != 'tun' for ib in inbounds):
+        fail('only a tun inbound is allowed')
+    for ib in inbounds:
+        ib['interface_name'] = TUN
+    for ob in cfg.get('outbounds', []):
+        if ob.get('type') not in ('socks', 'direct') or 'tls' in ob:
+            fail('only socks and direct outbounds are allowed')
+    for rs in cfg.get('route', {}).get('rule_set', []):
+        if rs.get('type') != 'remote':
+            fail('only remote rule sets are allowed')
+    for srv in cfg.get('dns', {}).get('servers', []):
+        if srv.get('type') not in ('https', 'udp', 'tcp', 'tls', 'local'):
+            fail('unexpected dns server type')
+    return cfg
+
+
+def process_exists(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        return True
+
+
+def ours(pid, executable):
+    try:
+        args = run('ps', '-p', str(pid), '-o', 'args=').strip()
+        return args.split(None, 1)[0] == str(executable) if args else False
+    except subprocess.SubprocessError:
+        return False
+
+
+def stop_xrays():
+    pids = []
+    try:
+        lines = run('ps', '-axo', 'pid=,args=').splitlines()
+    except subprocess.SubprocessError:
+        return
+    for line in lines:
+        fields = line.strip().split(None, 1)
+        if len(fields) == 2 and fields[1].split(None, 1)[0] == str(XRAY):
+            pids.append(int(fields[0]))
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(process_exists(pid) for pid in pids):
+        time.sleep(0.1)
+    for pid in pids:
+        if process_exists(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def stop():
+    try:
+        pids = {int(p) for p in run('pgrep', '-f', f'^{SING_BOX} run').split()}
+    except subprocess.CalledProcessError:
+        pids = set()
+    try:
+        pids.add(int(PIDFILE.read_text()))
+    except (OSError, ValueError):
+        pass
+    for pid in pids:
+        if ours(pid, SING_BOX):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(ours(pid, SING_BOX) for pid in pids):
+        time.sleep(0.1)
+    for pid in pids:
+        if ours(pid, SING_BOX):
+            os.kill(pid, signal.SIGKILL)
+    PIDFILE.unlink(missing_ok=True)
+
+
+def stop_all():
+    try:
+        stop_xrays()
+    finally:
+        stop()
+
+
+def nft_rules(uid, endpoint=None, port=None):
+    exception = ''
+    if endpoint is not None:
+        address = ipaddress.IPv4Address(endpoint)
+        if not address.is_global or not 1 <= int(port) <= 65535:
+            fail('invalid VPN transport endpoint')
+        exception = f'    ip daddr {address} tcp dport {int(port)} meta skuid {int(uid)} accept\n'
+    return f'''add table inet {TABLE}
+flush table inet {TABLE}
+table inet {TABLE} {{
+  chain output {{
+    type filter hook output priority 10; policy accept;
+    oif "lo" accept
+    oifname "{TUN}" accept
+    udp sport 68 udp dport 67 accept
+    meta skuid 0 accept
+    tcp dport {{ 53, 853 }} drop
+    udp dport {{ 53, 853 }} drop
+    ip daddr {{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 224.0.0.0/24 }} accept
+    ip6 daddr {{ fe80::/10, ff02::/16 }} accept
+{exception}    counter drop
+  }}
+}}
+'''
+
+
+def apply_nft(uid, endpoint=None, port=None):
+    rules = nft_rules(uid, endpoint, port)
+    temp = RUN / 'session.nft'
+    atomic(temp, rules, 0o600)
+    run('/usr/sbin/nft', '-f', str(temp))
+    assert_nft(True)
+
+
+def clear_nft():
+    subprocess.run(['/usr/sbin/nft', 'delete', 'table', 'inet', TABLE], capture_output=True, timeout=15)
+    assert_nft(False)
+
+
+def assert_nft(active):
+    result = subprocess.run(['/usr/sbin/nft', 'list', 'table', 'inet', TABLE],
+                            capture_output=True, text=True, timeout=15)
+    exists = result.returncode == 0 and 'drop' in result.stdout
+    if active and not exists:
+        fail('session nftables barrier is missing')
+    if not active and exists:
+        fail('session nftables barrier remains')
+
+
+def read_session():
+    try:
+        return json.loads(SESSION.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def process_start(pid):
+    return run('ps', '-p', str(pid), '-o', 'lstart=').strip()
+
+
+def session_alive(session):
+    if not session:
+        return False
+    try:
+        pid = int(session['pid'])
+        uid = int(session['uid'])
+        owner = run('ps', '-p', str(pid), '-o', 'uid=').strip()
+        return owner == str(uid) and process_start(pid) == session['started']
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return False
+
+
+def require_session():
+    session = read_session()
+    if not session_alive(session):
+        fail('no live Glass VPN client session')
+    assert_nft(True)
+    return session
+
+
+def session_start(pid):
+    uid = int(os.environ.get('SUDO_UID', '-1'))
+    if uid <= 0 or pid <= 1:
+        fail('desktop caller is unknown')
+    owner = run('ps', '-p', str(pid), '-o', 'uid=').strip()
+    if owner != str(uid):
+        fail('desktop caller does not match sudo user')
+    old = read_session()
+    if old and session_alive(old) and int(old['pid']) != pid:
+        fail('another Glass VPN session is active')
+    session = {'pid': pid, 'uid': uid, 'started': process_start(pid), 'token': secrets.token_hex(16)}
+    atomic(SESSION, json.dumps(session), 0o600)
+    try:
+        apply_nft(uid)
+        stop_all()
+        assert_nft(True)
+    except Exception:
+        try:
+            stop_all()
+        finally:
+            clear_nft()
+            SESSION.unlink(missing_ok=True)
+        raise
+    log(f'session started for uid {uid}, pid {pid}')
+    print('SESSION ACTIVE')
+
+
+def session_stop():
+    try:
+        stop_all()
+    finally:
+        try:
+            clear_nft()
+        finally:
+            SESSION.unlink(missing_ok=True)
+    assert_nft(False)
+    log('session stopped; direct networking restored')
+    print('DIRECT')
+
+
+def session_watch():
+    log('watchdog started')
+    was_idle = False
+    while True:
+        try:
+            with locked():
+                session = read_session()
+                if session and not session_alive(session):
+                    log('client disappeared; restoring direct networking')
+                    try:
+                        stop_all()
+                    finally:
+                        clear_nft()
+                        SESSION.unlink(missing_ok=True)
+                    log('crash cleanup complete')
+                elif session:
+                    was_idle = False
+                    assert_nft(True)
+                elif not was_idle:
+                    try:
+                        stop_all()
+                    finally:
+                        clear_nft()
+                    was_idle = True
+        except Exception as exc:
+            log('watchdog retry after ' + type(exc).__name__)
+        time.sleep(2)
+
+
+def endpoint_from_xray(source):
+    path = source.with_name('xray.json')
+    try:
+        st = path.stat()
+        uid = int(os.environ.get('SUDO_UID', '-1'))
+        if not path.is_file() or st.st_uid != uid or st.st_size > 1 << 20:
+            fail('Xray config has unsafe ownership or size')
+        cfg = json.loads(path.read_text())
+        outbound = next(ob for ob in cfg['outbounds'] if ob.get('tag') == 'proxy')
+        server = outbound['settings']['vnext'][0]
+        address = ipaddress.IPv4Address(server['address'])
+        port = int(server['port'])
+        if not address.is_global or not 1 <= port <= 65535:
+            fail('unsafe VPN transport endpoint')
+        return str(address), port
+    except (OSError, ValueError, KeyError, IndexError, StopIteration) as exc:
+        fail('invalid Xray transport config: ' + type(exc).__name__)
+
+
+def start(path):
+    session = require_session()
+    src = Path(path)
+    st = src.stat()
+    uid = int(os.environ.get('SUDO_UID', '-1'))
+    if not src.is_file() or st.st_uid != uid or st.st_size > 1 << 20:
+        fail('config must be a small regular file owned by the calling user')
+    try:
+        cfg = sanitize(json.loads(src.read_text()))
+    except ValueError:
+        fail('config is not valid JSON')
+    guard = cfg.get('route', {}).get('final') == 'direct'
+    if not guard:
+        endpoint, port = endpoint_from_xray(src)
+        apply_nft(uid, endpoint, port)
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    LOG.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    atomic(CONFIG, json.dumps(cfg), 0o600)
+    check = subprocess.run([str(SING_BOX), 'check', '-c', str(CONFIG)], capture_output=True, text=True,
+                           timeout=30)
+    if check.returncode != 0:
+        fail((check.stderr or check.stdout)[-300:])
+    stop()
+    with open(LOG, 'a') as stream:
+        os.chmod(LOG, 0o644)
+        proc = subprocess.Popen([str(SING_BOX), 'run', '-c', str(CONFIG)], stdin=subprocess.DEVNULL,
+                                stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+    PIDFILE.write_text(str(proc.pid))
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            PIDFILE.unlink(missing_ok=True)
+            fail('sing-box exited')
+        if subprocess.run(['/sbin/ip', 'link', 'show', TUN], capture_output=True, timeout=5).returncode == 0:
+            break
+        time.sleep(0.2)
+    else:
+        stop()
+        fail('tunnel did not come up in time')
+    assert_nft(True)
+    print(proc.pid)
+
+
+def status():
+    session = read_session()
+    active = session_alive(session)
+    result = subprocess.run(['/usr/sbin/nft', 'list', 'table', 'inet', TABLE],
+                            capture_output=True, text=True, timeout=15)
+    print(json.dumps({'active': active, 'pid': session.get('pid') if active else None,
+                      'nft': result.returncode == 0 and 'drop' in result.stdout,
+                      'sing_box': PIDFILE.exists() and ours(int(PIDFILE.read_text()), SING_BOX)}))
+
+
+def main():
+    if os.geteuid() != 0:
+        fail('must run as root')
+    if len(sys.argv) == 2 and sys.argv[1] == 'session-watch':
+        session_watch()
+        return
+    with locked():
+        if len(sys.argv) == 3 and sys.argv[1] == 'session-start':
+            session_start(int(sys.argv[2]))
+        elif len(sys.argv) == 2 and sys.argv[1] == 'session-stop':
+            session_stop()
+        elif len(sys.argv) == 2 and sys.argv[1] == 'session-status':
+            status()
+        elif len(sys.argv) == 3 and sys.argv[1] == 'start':
+            start(sys.argv[2])
+        elif len(sys.argv) == 2 and sys.argv[1] == 'stop':
+            stop()
+        else:
+            fail(__doc__)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        log(type(exc).__name__ + ': ' + str(exc))
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

@@ -66,7 +66,7 @@ private fun Modifier.clip14() = clip(RoundedCornerShape(14.dp))
 
 @Composable
 internal fun SettingsScreen(dark: Boolean, store: Store, onBack: () -> Unit, onApps: () -> Unit,
-                            open: (Intent) -> Unit) {
+                            onExport: () -> Unit, onImport: () -> Unit, open: (Intent) -> Unit) {
     BackHandler(onBack = onBack)
     val ctx = LocalContext.current
     var autoConnect by remember { mutableStateOf(store.autoConnect) }
@@ -114,22 +114,20 @@ internal fun SettingsScreen(dark: Boolean, store: Store, onBack: () -> Unit, onA
                 }
             }
             item {
+                Glass(dark, Modifier.fillMaxWidth()) {
+                    SettingRow("Экспорт конфигурации", "Серверы и правила в защищённом файле",
+                               action = "Сохранить", onClick = onExport)
+                    SettingRow("Импорт конфигурации", "Заменить серверы и правила содержимым файла",
+                               action = "Открыть", onClick = onImport)
+                }
+            }
+            item {
                 Glass(dark, Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
                     Text("Надёжная работа", fontWeight = FontWeight.Medium, fontSize = 16.sp,
                          modifier = Modifier.padding(start = 12.dp, top = 8.dp))
-                    if (isTv(ctx)) {
-                        SettingRow("Постоянная VPN",
-                                   "В настройках Android TV этого пункта нет. Включается один раз с компьютера: " +
-                                   "adb shell settings put secure always_on_vpn_app ${ctx.packageName}") {}
-                        return@Glass
-                    }
                     for (c in background) {
                         SettingRow(c.title, c.detail, action = c.fixLabel) { c.fix?.let(open) }
                     }
-                    SettingRow("Постоянная VPN",
-                               "Самый надёжный способ: система сама держит Glass VPN включённым и поднимает " +
-                               "его после сбоев. Включите «Постоянная VPN» у Glass VPN в настройках VPN",
-                               action = "Открыть") { open(Intent(Settings.ACTION_VPN_SETTINGS)) }
                 }
             }
         }
@@ -174,7 +172,7 @@ internal fun AppsScreen(dark: Boolean, store: Store, onBack: (changed: Boolean) 
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 16.dp)) {
             TitleBar("В обход VPN", leave)
             Text("Отмеченные приложения работают полностью напрямую, мимо туннеля (вместе с DNS). " +
-                 "Если в настройках VPN включено «Блокировать подключения без VPN», у них не будет интернета.",
+                 "Это явное исключение: защищённые домены для них не блокируются.",
                  fontSize = 13.sp, color = dim, modifier = Modifier.padding(vertical = 6.dp))
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                               placeholder = { Text("Поиск") })

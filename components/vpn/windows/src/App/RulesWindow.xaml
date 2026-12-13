@@ -105,9 +105,18 @@
                         Click="AddSite_Click" />
             </Grid>
 
-            <TextBlock x:Name="Footer" Grid.Row="4" Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                       Text="Изменения применятся, когда вы закроете это окно." />
+            <Grid Grid.Row="4" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button Content="Экспорт…" Click="Export_Click" />
+                <Button Grid.Column="1" Content="Импорт…" Click="Import_Click" />
+                <TextBlock x:Name="Footer" Grid.Column="2" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"
+                           TextWrapping="Wrap" Text="Изменения применятся, когда вы закроете это окно." />
+            </Grid>
         </Grid>
 
         <!-- installed programs -->

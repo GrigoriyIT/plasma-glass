@@ -7,7 +7,7 @@ using Windows.Graphics;
 namespace GlassVpn.App;
 
 /// <summary>The tray app: an icon that mirrors the service's state and a flyout created on
-/// demand. Closing the flyout frees it after a while; the VPN itself is the service's job.</summary>
+/// demand. Closing the flyout frees it after a while; quitting the tray ends the network session.</summary>
 public partial class App : Application
 {
     public static readonly string LogFile = Path.Combine(
@@ -67,7 +67,7 @@ public partial class App : Application
         release.Interval = TimeSpan.FromSeconds(30);
         release.IsRepeating = false;
         release.Tick += (_, _) => ReleaseWindow();
-        _ = Poll();
+        _ = StartSession();
         var cmd = Environment.GetCommandLineArgs();
         if (cmd.Contains("--show"))
             ShowFlyout();
@@ -83,6 +83,12 @@ public partial class App : Application
             snap.Tick += async (_, _) => await Snap(cmd[i + 1]);
             snap.Start();
         }
+    }
+
+    async Task StartSession()
+    {
+        await Actions.Call("session-start");
+        await Poll();
     }
 
     public async Task Poll()
@@ -238,9 +244,10 @@ public partial class App : Application
         }
     }
 
-    void Quit()
+    async void Quit()
     {
         timer.Stop();
+        await Actions.Call("session-stop");
         if (window is not null)
         {
             window.Releasing = true;
