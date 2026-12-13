@@ -11,3 +11,7 @@ build/
 __pycache__/
 .DS_Store
 skynet/
+
+# Local application installers and device backups
+TikTok_Client/
+backups/
