@@ -128,8 +128,8 @@ def unify_outline(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--opacity", type=int, default=90, choices=range(0, 101), metavar="0..100",
-                        help="final background opacity percentage (90 means 10%% transparent)")
+    parser.add_argument("--opacity", type=int, default=65, choices=range(0, 101), metavar="0..100",
+                        help="final background opacity percentage (65 means 35%% transparent)")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--restore", type=Path, help="Restore a previously saved SVG instead")
     parser.add_argument("--target", choices=("popups", "tooltips"), default="popups")

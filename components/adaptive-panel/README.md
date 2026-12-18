@@ -1,8 +1,9 @@
 # Adaptive panel and popup appearance
 
 `panel-adaptive-text.py` adapts the top panel foreground to the wallpaper and
-keeps tray icons monochrome. The systemd path/service pair runs it when the
-Plasma layout changes.
+keeps tray icons monochrome. ChatGPT's Electron pixmap is excluded from both
+masking and colorization, so its application-provided colors remain intact.
+The systemd path/service pair runs the script when the Plasma layout changes.
 
 ## Popup backgrounds and tooltips
 
@@ -12,12 +13,12 @@ outline, subtle rim and matching antialias-safe masks. Run it once for each
 kind of background and restart `plasmashell`:
 
 ```sh
-python3 configure-popups.py --opacity 90
-python3 configure-popups.py --target tooltips --opacity 90
+python3 configure-popups.py --opacity 65
+python3 configure-popups.py --target tooltips --opacity 65
 systemctl --user restart plasma-plasmashell.service
 ```
 
-Here `90` means 90% opaque (10% transparent). `--check` prints the resulting
+Here `65` means 65% opaque (35% transparent). `--check` prints the resulting
 SVG without changing files. The first change to each target is backed up under
 `~/.config/plasma-glass-backups/popups/`; `--restore FILE` restores a saved
 SVG for the selected target.
@@ -27,11 +28,7 @@ The script expects the MacTahoeLiquidKde-Dark theme in
 
 ## ChatGPT tray icon
 
-`chatgpt-tray.png` is a transparent monochrome OpenAI mark sized for the panel.
-ChatGPT's default raster contains a background and compression artifacts that
-are especially visible after Panel Colorizer recolors it.
-
-Run `install-chatgpt-tray.sh`, then restart ChatGPT. The installer only
-replaces `/usr/lib/chatgpt/resources/icon-chatgpt.png`; it saves the original
-under `~/.config/plasma-glass-backups/chatgpt/` and asks for sudo when needed.
-A ChatGPT package update can restore its original icon.
+ChatGPT's package provides a light background and compression artifacts. To
+avoid turning its silhouette into a solid block, Panel Colorizer leaves its
+pixmap unmodified. A ChatGPT update can restore the original application icon;
+no system resource needs to be replaced.

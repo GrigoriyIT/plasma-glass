@@ -118,6 +118,12 @@ NO_RECOLOR = {COLORIZER, "org.kde.plasma.panelspacer", "org.kde.plasma.marginsse
               "Glass VPN", "TelegramDesktop"}  # Glass VPN and Telegram draw their own coloured icons
 
 
+def no_recolor(w):
+    """Keep ChatGPT's Electron pixmap intact instead of masking its silhouette."""
+    return (w["name"] in NO_RECOLOR
+            or (w["name"].startswith("chrome_status_icon_") and w.get("title") == "ChatGPT"))
+
+
 def force_recolor(panel_widgets):
     """Monochrome every top-bar icon. KDE widgets only need the icon mask;
     third-party tray icons are pixmaps, so they also get the colorize effect.
@@ -125,7 +131,7 @@ def force_recolor(panel_widgets):
     widgets = []
     for w in json.loads(panel_widgets):
         name = w["name"]
-        if name in NO_RECOLOR:
+        if no_recolor(w):
             continue
         app_icon = w.get("inTray", False) and not name.startswith("org.kde.")
         # The global menu rebuilds its entries on every window switch, so it
