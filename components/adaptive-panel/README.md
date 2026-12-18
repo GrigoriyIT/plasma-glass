@@ -13,12 +13,12 @@ outline, subtle rim and matching antialias-safe masks. Run it once for each
 kind of background and restart `plasmashell`:
 
 ```sh
-python3 configure-popups.py --opacity 65
-python3 configure-popups.py --target tooltips --opacity 65
+python3 configure-popups.py --opacity 85
+python3 configure-popups.py --target tooltips --opacity 85
 systemctl --user restart plasma-plasmashell.service
 ```
 
-Here `65` means 65% opaque (35% transparent). `--check` prints the resulting
+Here `85` means 85% opaque (15% transparent). `--check` prints the resulting
 SVG without changing files. The first change to each target is backed up under
 `~/.config/plasma-glass-backups/popups/`; `--restore FILE` restores a saved
 SVG for the selected target.
@@ -46,6 +46,16 @@ labels and legend with the regular `#DEDEDE` theme text (axis labels also use
 The original line-chart QML is saved under
 `~/.config/plasma-glass-backups/surface-text/`. Run with `--restore` to remove
 the overrides and restart Plasma. No sudo or system file changes are needed.
+
+## OSD (volume, brightness, microphone, text)
+
+`install-osd.py` installs a user-local `org.kde.plasma.workspace.osd` QML
+module under `~/.local/lib/qml/` with a macOS-style capsule layout: title and
+percentage on top, low/high icons at the ends of a slim progress bar, and a
+centered message for text-only OSDs. It copies the system plugin into the local
+module with the embedded `prefer` line blanked out. Run with `--restore` to
+remove the override and restart Plasma. No sudo or system file changes are
+needed.
 
 ## ChatGPT tray icon
 
