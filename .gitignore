@@ -1,5 +1,6 @@
 # Credentials and machine-specific helpers — never commit
 .env
+oblako-client-links.txt
 /tools/
 .claude/
 
