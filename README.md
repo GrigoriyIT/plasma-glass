@@ -11,6 +11,11 @@ gestures and a drop-down terminal.
 The VPN client from this repository: VLESS (Reality, gRPC, XHTTP, ML-KEM), Russian sites
 direct, everything else through the VPN. Phones and TVs on Android 9 or newer.
 
+The current deployment is an OBLAKO VPS at `yagrbo.forum` (`135.126.99.191`) with 3x-ui and two
+profiles on one IP: `main-vision` (VLESS/REALITY, TCP/443, `xtls-rprx-vision`) and
+`reserve-xhttp` (VLESS/REALITY, XHTTP/9443, `stream-one`). Server scripts and details:
+[Glass VPN](components/vpn/README.md#текущий-vpn-узел-oblako).
+
 **[⬇ Download for phones](https://github.com/GrigoriyIT/plasma-glass/releases/latest/download/GlassVPN-arm64.apk)** · **[⬇ Download for TVs](https://github.com/GrigoriyIT/plasma-glass/releases/latest/download/GlassVPN-armv7.apk)** · [all versions and what's new](https://github.com/GrigoriyIT/plasma-glass/releases/latest)
 
 The links always point to the latest version. The TV build is for 32-bit systems (e.g. Xiaomi
@@ -78,7 +83,7 @@ KWin upgrade.
 | [`components/edge-snap`](components/edge-snap) | Wider side-edge zone for half-screen snapping, smaller quarter-tile corners |
 | [`components/guake`](components/guake) | Drop-down Guake with a vertical slide effect |
 | [`components/chrome-fontconfig-fix`](components/chrome-fontconfig-fix) | Keeps Chrome from breaking the system font cache |
-| [`components/vpn`](components/vpn) | *Glass VPN*: tray client for VLESS subscriptions on sing-box, Russian sites and LAN direct |
+| [`components/vpn`](components/vpn) | *Glass VPN*: tray client for VLESS subscriptions on sing-box, Russian sites and LAN direct; 3x-ui/REALITY server scripts for OBLAKO |
 | [`components/grub`](components/grub) | Boot menu with exactly two entries: Kubuntu and Windows |
 | [`reference`](reference) | The exact KWin, Kvantum and colour settings of the tuned system |
 

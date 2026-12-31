@@ -11,6 +11,11 @@
 VPN-клиент из этого репозитория: VLESS (Reality, gRPC, XHTTP, ML-KEM), российские сайты
 напрямую, остальное через VPN. Телефоны и телевизоры на Android 9 и новее.
 
+Текущий рабочий узел — OBLAKO VPS `yagrbo.forum` (`135.126.99.191`) с 3x-ui и двумя профилями
+на одном IP: `main-vision` (VLESS/REALITY, TCP/443, `xtls-rprx-vision`) и `reserve-xhttp`
+(VLESS/REALITY, XHTTP/9443, `stream-one`). Скрипты сервера и подробности:
+[Glass VPN](components/vpn/README.md#текущий-vpn-узел-oblako).
+
 **[⬇ Скачать для телефона](https://github.com/GrigoriyIT/plasma-glass/releases/latest/download/GlassVPN-arm64.apk)** · **[⬇ Скачать для телевизора](https://github.com/GrigoriyIT/plasma-glass/releases/latest/download/GlassVPN-armv7.apk)** · [все версии и что нового](https://github.com/GrigoriyIT/plasma-glass/releases/latest)
 
 Ссылки всегда ведут на последнюю версию. «Для телевизора» — это сборка для 32-битных систем

@@ -44,6 +44,28 @@ DNS of its TUN link through systemd-resolved on every connect and reverts it on 
 and without the rule each of those calls asks for the password. It allows only resolved's
 per-link DNS actions, only for local active sessions of users in the `sudo` group.
 
+## Текущий VPN-узел OBLAKO
+
+По состоянию на 31.12.2026 рабочий узел — `yagrbo.forum` (`135.126.99.191`), поднятый на 3x-ui v3.13.5
+(`127.0.0.1:2053`, подписка отключена). На одном IP работают два профиля VLESS/REALITY:
+
+- **`main-vision`** — TCP/443, SNI `yagrbo.forum`, отпечаток `chrome`, `flow=xtls-rprx-vision`;
+  выбран в GlassVPN по умолчанию.
+- **`reserve-xhttp`** — XHTTP/9443, тот же REALITY-домен, режим `stream-one`, случайный путь.
+
+Перед Xray на `127.0.0.1:8443` работает nginx-заглушка с сертификатом Let's Encrypt для домена;
+наружу открыты только нужные порты, панель привязана к loopback. Скрипты развёртывания и проверки:
+[`server/install-3x-ui.sh`](server/install-3x-ui.sh), [`server/configure-reality.sh`](server/configure-reality.sh),
+[`server/test-reality-client.py`](server/test-reality-client.py). Скрипт конфигурации сохраняет БД 3x-ui
+и ufw-состояние перед изменениями и откатывает их при ошибке.
+
+Клиентские ключи (UUID, публичные ключи REALITY, shortId и путь XHTTP) намеренно не хранятся в
+репозитории: серверная копия лежит в `/root/oblako-client-links.txt` (0600), локальная — в
+`oblako-client-links.txt` (0600, исключён из Git). Скрипт `test-reality-client.py` ожидает локальную
+копию в `~/Library/Application Support/GlassVPN/oblako-client-links.txt`. Прежние профили старого
+узла `114.129.9.132` заменены; резервные копии локального конфига сохранены в
+`~/Library/Application Support/GlassVPN/oblako-import-backup-*` и `oblako-old-cleanup-backup-*`.
+
 ## Перенос конфигурации
 
 Все клиенты читают и создают файл `.gvpn` одного формата. Внутри: серверы, подписки,
